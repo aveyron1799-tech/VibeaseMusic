@@ -254,38 +254,48 @@ struct PlayOverlayButton: View {
 // MARK: - Marquee
 
 /// Scrolls text horizontally when it overflows, with faded edges.
+///
+/// The scroll position is derived from the clock (`TimelineView`) instead of a
+/// `repeatForever` state animation. A repeating animation can't be cancelled
+/// reliably: when the track changed, the old loop kept the label parked
+/// off-screen and the title showed up blank.
 struct MarqueeText: View {
     let text: String
     var font: Font = .system(size: 13, weight: .medium)
 
     @State private var textWidth: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
-    @State private var offset: CGFloat = 0
-    @State private var animating = false
+    @State private var startDate = Date()
+
+    private let gap: CGFloat = 32
+    private let speed: Double = 24        // points per second
+    private let startDelay: Double = 1.6  // seconds before scrolling begins
 
     private var needsMarquee: Bool { textWidth > containerWidth + 1 }
+    private var shouldScroll: Bool {
+        needsMarquee && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
 
     var body: some View {
         GeometryReader { geo in
-            HStack(spacing: 32) {
-                marqueeLabel
-                if needsMarquee {
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !shouldScroll)) { context in
+                let offset = scrollOffset(at: context.date)
+                HStack(spacing: gap) {
                     marqueeLabel
+                    if needsMarquee {
+                        marqueeLabel
+                    }
                 }
+                .offset(x: offset)
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+                .clipped()
+                .mask(edgeFadeMask(scrolling: offset < 0))
             }
-            .offset(x: offset)
-            .frame(maxHeight: .infinity, alignment: .leading)
             .onAppear { containerWidth = geo.size.width }
             .onChange(of: geo.size.width) { _, newValue in containerWidth = newValue }
         }
-        .clipped()
-        .mask(edgeFadeMask)
-        .onChange(of: text) {
-            restart()
-        }
-        .onChange(of: needsMarquee) {
-            restart()
-        }
+        .onChange(of: text) { startDate = Date() }
+        .onChange(of: needsMarquee) { startDate = Date() }
         .background(
             Text(text)
                 .font(font)
@@ -307,34 +317,23 @@ struct MarqueeText: View {
             .fixedSize()
     }
 
-    private var edgeFadeMask: some View {
+    private func scrollOffset(at date: Date) -> CGFloat {
+        guard shouldScroll else { return 0 }
+        let elapsed = date.timeIntervalSince(startDate) - startDelay
+        let distance = Double(textWidth + gap)
+        guard elapsed > 0, distance > 0 else { return 0 }
+        return -CGFloat((elapsed * speed).truncatingRemainder(dividingBy: distance))
+    }
+
+    private func edgeFadeMask(scrolling: Bool) -> some View {
         LinearGradient(
             stops: [
-                .init(color: animating ? .clear : .black, location: 0),
-                .init(color: .black, location: animating ? 0.06 : 0),
+                .init(color: scrolling ? .clear : .black, location: 0),
+                .init(color: .black, location: scrolling ? 0.06 : 0),
                 .init(color: .black, location: needsMarquee ? 0.94 : 1),
                 .init(color: needsMarquee ? .clear : .black, location: 1),
             ],
             startPoint: .leading, endPoint: .trailing
         )
-    }
-
-    private func restart() {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            offset = 0
-            animating = false
-        }
-        guard needsMarquee, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        let distance = textWidth + 32
-        let duration = Double(distance) / 24
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            guard needsMarquee else { return }
-            animating = true
-            withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
-                offset = -distance
-            }
-        }
     }
 }
