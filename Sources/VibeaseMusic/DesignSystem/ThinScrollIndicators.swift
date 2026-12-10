@@ -99,12 +99,23 @@ private struct ThinScrollIndicatorInstaller: NSViewRepresentable {
 
     func updateNSView(_ view: InstallerView, context: Context) {
         view.axis = axis
-        view.scheduleInstall()
+        if !view.isInstalled {
+            view.scheduleInstall()
+        }
     }
 
     final class InstallerView: NSView {
         var axis: ThinScrollAxis = .vertical
         private weak var configuredScrollView: NSScrollView?
+
+        var isInstalled: Bool {
+            guard let window, let configuredScrollView, configuredScrollView.window === window else {
+                return false
+            }
+            let scroller = axis == .vertical ? configuredScrollView.verticalScroller
+                                             : configuredScrollView.horizontalScroller
+            return scroller is ThinOverlayScroller
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

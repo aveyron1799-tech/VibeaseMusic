@@ -81,18 +81,12 @@ struct NowPlayingView: View {
     private var backdrop: some View {
         ZStack(alignment: .bottom) {
             PaperBackground(wash: hasArtworkColors ? colors.primary : nil)
-            if let artworkImage {
-                Image(nsImage: artworkImage)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: 900, height: 900)
-                    .blur(radius: 120)
-                    .opacity(0.14)
-                    .blendMode(.multiply)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .offset(x: -260, y: -260)
-                    .clipped()
-                    .allowsHitTesting(false)
+            if hasArtworkColors {
+                RadialGradient(
+                    colors: [colors.primary.opacity(0.18), colors.secondary.opacity(0.08), .clear],
+                    center: .topLeading, startRadius: 20, endRadius: 720
+                )
+                .allowsHitTesting(false)
             }
             InkMountains(seed: Double(player.currentTrack?.id ?? 7).truncatingRemainder(dividingBy: 9) + 0.5)
                 .frame(height: 170)
@@ -116,7 +110,9 @@ struct NowPlayingView: View {
         guard !Task.isCancelled else { return }
         artworkImage = image
         if let image {
-            colors = ArtworkPalette.extract(from: image, cacheKey: urlString)
+            let extracted = await ArtworkPalette.extractAsync(from: image, cacheKey: urlString)
+            guard !Task.isCancelled else { return }
+            colors = extracted
             hasArtworkColors = true
         } else {
             colors = .fallback
@@ -126,20 +122,13 @@ struct NowPlayingView: View {
 
     // MARK: - Left column
 
-    private var playbackFraction: Double {
-        guard player.duration > 0 else { return 0 }
-        return min(max(player.progress / player.duration, 0), 1)
-    }
-
     private var artwork: some View {
         let diameter: CGFloat = 292
         return ZStack {
             Circle()
                 .stroke(Theme.ink.opacity(0.1), lineWidth: 0.75)
                 .frame(width: diameter + 52, height: diameter + 52)
-            Enso(progress: max(playbackFraction, 0.004), lineWidth: 9, color: Theme.ink.opacity(0.82))
-                .frame(width: diameter + 70, height: diameter + 70)
-                .animation(.linear(duration: 0.5), value: playbackFraction)
+            NowPlayingEnsoRing(diameter: diameter + 70)
             Group {
                 if let artworkImage {
                     Image(nsImage: artworkImage)
@@ -244,9 +233,10 @@ struct NowPlayingView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 16) {
             if let track = player.currentTrack {
                 LikeButton(trackID: track.id, size: 15, diameter: 40)
+                AddToPlaylistButton(track: track, size: 15, diameter: 40, showsBorder: true)
             }
 
             if player.isFMMode {
@@ -349,11 +339,11 @@ struct NowPlayingView: View {
                     )
                 )
                 .onAppear {
-                    activeIndex = lyrics.activeIndex(at: player.progress + 0.2)
+                    activeIndex = player.activeLyricIndex
                     if let activeIndex { proxy.scrollTo(activeIndex, anchor: .center) }
                 }
-                .onChange(of: player.progress) {
-                    let index = lyrics.activeIndex(at: player.progress + 0.2)
+                .onChange(of: player.activeLyricIndex) {
+                    let index = player.activeLyricIndex
                     guard index != activeIndex else { return }
                     activeIndex = index
                     guard !isUserScrolling, let index else { return }
@@ -405,7 +395,6 @@ struct NowPlayingView: View {
         // Before the first line is reached everything stays legible.
         let distance = activeIndex.map { abs(line.id - $0) } ?? 0
         let resting = activeIndex == nil ? 0.55 : max(0.14, 0.42 - Double(distance) * 0.06)
-        let blur = isActive || isUserScrolling || activeIndex == nil ? 0 : min(Double(distance) * 0.4, 2)
         return Button {
             player.seek(to: line.time)
         } label: {
@@ -432,11 +421,27 @@ struct NowPlayingView: View {
                     .opacity(isActive ? 1 : 0)
             }
             .contentShape(Rectangle())
-            .blur(radius: blur)
         }
         .buttonStyle(.plain)
         .animation(.spring(response: 0.55, dampingFraction: 0.85), value: isActive)
         .animation(.easeOut(duration: 0.5), value: distance)
+    }
+}
+
+/// Isolates 5Hz playback progress updates to only the Enso progress ring.
+private struct NowPlayingEnsoRing: View {
+    let diameter: CGFloat
+    @Environment(PlayerService.self) private var player
+
+    private var playbackFraction: Double {
+        guard player.duration > 0 else { return 0 }
+        return min(max(player.progress / player.duration, 0), 1)
+    }
+
+    var body: some View {
+        Enso(progress: max(playbackFraction, 0.004), lineWidth: 9, color: Theme.ink.opacity(0.82))
+            .frame(width: diameter, height: diameter)
+            .animation(.linear(duration: 0.5), value: playbackFraction)
     }
 }
 
@@ -470,14 +475,14 @@ struct NowPlayingScrubber: View {
                     Circle()
                         .fill(Theme.accent)
                         .frame(width: thumbDiameter, height: thumbDiameter)
-                        .offset(x: width * fraction - thumbDiameter / 2)
+                        .offset(x: min(max(0, width * fraction - thumbDiameter / 2), max(0, width - thumbDiameter)))
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            guard player.duration > 0 else { return }
+                            guard player.duration > 0, width > 0 else { return }
                             isDragging = true
                             player.isScrubbing = true
                             dragProgress = min(max(value.location.x / width, 0), 1) * player.duration

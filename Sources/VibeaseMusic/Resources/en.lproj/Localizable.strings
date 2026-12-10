@@ -42,6 +42,13 @@
 "%lld 首" = "%lld songs";
 
 /* Home */
+"早安" = "Good Morning";
+"上午好" = "Good Morning";
+"午安" = "Good Afternoon";
+"下午好" = "Good Afternoon";
+"晚上好" = "Good Evening";
+"夜深了" = "Late Night";
+"随心而行，一曲一山" = "Wander with every note";
 "推荐歌单" = "Recommended Playlists";
 "雷达歌单" = "Radar Playlists";
 "排行榜" = "Charts";
@@ -101,6 +108,19 @@
 "歌单名称" = "Playlist name";
 "创建" = "Create";
 "创建并收藏" = "Create & Add";
+"新建歌单名称" = "New playlist name";
+"创建并添加" = "Create & Add";
+"创建歌单失败" = "Failed to create playlist";
+"歌单已创建，但添加歌曲失败" = "Playlist created, but failed to add song";
+"隐私歌单（仅自己可见）" = "Private playlist (only you)";
+"公开歌单" = "Public playlist";
+"登录后即可收藏歌曲到歌单" = "Sign in to add songs to playlists";
+"筛选歌单" = "Filter playlists";
+"还没有创建歌单，在上方输入名称即可新建并添加" = "No playlists yet — enter a name above to create one";
+"没有找到匹配的歌单" = "No matching playlists";
+"没有找到匹配的歌曲" = "No matching songs";
+"清空" = "Clear";
+"关闭" = "Close";
 "已收藏到「%@」" = "Added to “%@”";
 "歌单已创建" = "Playlist created";
 "取消" = "Cancel";
@@ -109,8 +129,10 @@
 
 /* Playlist / album / artist detail */
 "歌单" = "Playlist";
+"歌单 · PLAYLIST" = "PLAYLIST";
 "专辑" = "Album";
 "歌手" = "Artist";
+"歌手 · ARTIST" = "ARTIST";
 "该歌手" = "this artist";
 "%lld 首 · %@ 次播放 · 更新于 %@" = "%lld songs · %@ plays · Updated %@";
 "%lld 首 · %@ · %@" = "%lld songs · %@ · %@";
@@ -238,6 +260,7 @@
 "已经是最后一首了" = "Already the last song";
 "已使用第三方音源：%@" = "Playing from third-party source: %@";
 "《%@》无法播放%@" = "“%@” can’t be played%@";
+"播放失败" = "Playback failed";
 "VIP 歌曲，当前为试听片段" = "VIP song — playing a trial clip";
 "酷我音乐" = "Kuwo Music";
 "酷狗音乐" = "Kugou Music";

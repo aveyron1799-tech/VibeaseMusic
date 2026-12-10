@@ -100,7 +100,6 @@ struct ArtistDetailView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .contentShape(Rectangle())
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.interactiveCard)
                 }
@@ -123,11 +122,15 @@ struct ArtistDetailView: View {
                     }
                     HStack(alignment: .top, spacing: 18) {
                         VStack(spacing: 4) {
-                            ForEach(Array(hotSongs.prefix(3))) { track in topSongRow(track) }
+                            ForEach(Array(hotSongs.prefix(3).enumerated()), id: \.element.id) { idx, track in
+                                topSongRow(track, index: idx + 1)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                         VStack(spacing: 4) {
-                            ForEach(Array(hotSongs.dropFirst(3).prefix(3))) { track in topSongRow(track) }
+                            ForEach(Array(hotSongs.dropFirst(3).prefix(3).enumerated()), id: \.element.id) { idx, track in
+                                topSongRow(track, index: idx + 4)
+                            }
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -137,13 +140,13 @@ struct ArtistDetailView: View {
         }
     }
 
-    private func topSongRow(_ track: Track) -> some View {
+    private func topSongRow(_ track: Track, index: Int) -> some View {
         HStack(spacing: 6) {
             Button {
                 player.play(tracks: hotSongs, source: .artist(artistID), startAt: track)
             } label: {
                 HStack(spacing: 10) {
-                    Text(String(format: "%02d", (hotSongs.firstIndex { $0.id == track.id } ?? 0) + 1))
+                    Text(String(format: "%02d", index))
                         .font(.serif(13, .bold).monospacedDigit())
                         .foregroundStyle(player.currentTrack?.id == track.id ? Theme.accent : Theme.ink.opacity(0.35))
                         .frame(width: 22, alignment: .leading)
@@ -275,13 +278,18 @@ struct ArtistDetailView: View {
             isFollowed = response.artist.followed
             isLoading = false
 
-            if let result = try? await NeteaseAPI.artistAlbums(id: artistID, limit: 60) {
+            async let albumsTask = try? NeteaseAPI.artistAlbums(id: artistID, limit: 60)
+            let isLoggedIn = account.isLoggedIn
+            async let similarTask: [ArtistSummary] = {
+                guard isLoggedIn else { return [] }
+                return (try? await NeteaseAPI.similarArtists(id: artistID)) ?? []
+            }()
+
+            if let result = await albumsTask {
                 albums = result.hotAlbums.filter { $0.size > 1 }
                 epsAndSingles = result.hotAlbums.filter { $0.size <= 1 }
             }
-            if account.isLoggedIn {
-                similar = (try? await NeteaseAPI.similarArtists(id: artistID)) ?? []
-            }
+            similar = await similarTask
         } catch {
             isLoading = false
             errorMessage = error.localizedDescription

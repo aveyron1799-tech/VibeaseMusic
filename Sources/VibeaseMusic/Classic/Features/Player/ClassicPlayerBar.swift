@@ -8,7 +8,7 @@ struct ClassicPlayerBar: View {
     var body: some View {
         GeometryReader { proxy in
             let compact = proxy.size.width < 860
-            let sideWidth: CGFloat = compact ? 190 : 252
+            let sideWidth: CGFloat = compact ? 216 : 280
             HStack(spacing: 12) {
                 songInfoSection
                     .frame(width: sideWidth, alignment: .leading)
@@ -49,7 +49,10 @@ struct ClassicPlayerBar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let track = player.currentTrack {
-                ClassicLikeButton(trackID: track.id)
+                HStack(spacing: 2) {
+                    ClassicLikeButton(trackID: track.id)
+                    ClassicAddToPlaylistButton(track: track)
+                }
             }
         }
     }
@@ -144,6 +147,7 @@ struct ClassicPlayerBar: View {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 12.5, weight: .bold))
                         .foregroundStyle(.white)
+                        .offset(x: player.isPlaying ? 0 : 1)
                         .contentTransition(.symbolEffect(.replace))
                 }
             }
@@ -309,7 +313,7 @@ struct ClassicScrubberLane: View {
                     .fill(.white)
                     .frame(width: thumbDiameter, height: thumbDiameter)
                     .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
-                    .offset(x: width * fraction - thumbDiameter / 2)
+                    .offset(x: min(max(0, width * fraction - thumbDiameter / 2), max(0, width - thumbDiameter)))
                     .opacity(isHovering || isDragging ? 1 : 0)
             }
             .frame(maxHeight: .infinity)
@@ -317,7 +321,7 @@ struct ClassicScrubberLane: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        guard player.duration > 0 else { return }
+                        guard player.duration > 0, width > 0 else { return }
                         isDragging = true
                         player.isScrubbing = true
                         dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
@@ -383,7 +387,6 @@ struct ClassicVolumeSlider: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        @Bindable var player = player
         GeometryReader { geo in
             let height = geo.size.height
             ZStack(alignment: .bottom) {
@@ -393,12 +396,18 @@ struct ClassicVolumeSlider: View {
                 Capsule()
                     .fill(ClassicTheme.accent)
                     .frame(width: 4, height: max(4, height * CGFloat(player.volume)))
+                Circle()
+                    .fill(.white)
+                    .frame(width: 10, height: 10)
+                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+                    .offset(y: -min(max(0, height * CGFloat(player.volume) - 5), max(0, height - 10)))
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard height > 0 else { return }
                         player.volume = Float(min(max(1 - value.location.y / height, 0), 1))
                     }
             )

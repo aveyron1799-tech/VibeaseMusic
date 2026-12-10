@@ -40,23 +40,21 @@ struct SidebarView: View, Equatable {
                     row(.collections, title: "我的收藏", icon: "star")
                     row(.cloud, title: "音乐云盘", icon: "icloud")
 
-                    if !account.createdPlaylists.isEmpty {
-                        SidebarSectionHeader("创建的歌单") {
-                            Button {
-                                showNewPlaylist = true
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .frame(width: 16, height: 16)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .help("新建歌单")
+                    SidebarSectionHeader("创建的歌单") {
+                        Button {
+                            showNewPlaylist = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .frame(width: 16, height: 16)
+                                .contentShape(Rectangle())
                         }
-                        ForEach(account.createdPlaylists) { playlist in
-                            playlistRow(playlist)
-                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("新建歌单")
+                    }
+                    ForEach(account.createdPlaylists) { playlist in
+                        playlistRow(playlist)
                     }
 
                     if !account.subscribedPlaylists.isEmpty {

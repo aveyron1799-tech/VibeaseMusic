@@ -2,28 +2,22 @@ import SwiftUI
 
 // MARK: - Skeletons
 
-/// Placeholder: a pale ink wash drifting across the paper.
+/// Placeholder: a calm ink wash pulsing gently on the paper via CoreAnimation.
 struct SkeletonView: View {
     var cornerRadius: CGFloat = Theme.Radius.standard
+    @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-            let phase = context.date.timeIntervalSinceReferenceDate
-                .truncatingRemainder(dividingBy: 2.2) / 2.2
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Theme.wash)
-                .overlay(
-                    GeometryReader { geo in
-                        LinearGradient(
-                            colors: [.clear, Theme.ink.opacity(0.05), .clear],
-                            startPoint: .leading, endPoint: .trailing
-                        )
-                        .frame(width: geo.size.width * 0.7)
-                        .offset(x: (geo.size.width * 1.7) * phase - geo.size.width * 0.7)
-                    }
-                )
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(Theme.wash)
+            .opacity(reduceMotion ? 0.85 : (pulse ? 0.5 : 1.0))
+            .onAppear {
+                guard !reduceMotion, !pulse else { return }
+                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
     }
 }
 
@@ -75,7 +69,6 @@ struct StaggeredAppearanceModifier: ViewModifier {
         content
             .opacity(isVisible ? 1 : 0)
             .offset(y: isVisible ? 0 : 10)
-            .blur(radius: isVisible ? 0 : 3)
             .onAppear {
                 if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                     || AnimationCache.hasAnimated(itemID) {

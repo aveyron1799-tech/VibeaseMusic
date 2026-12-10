@@ -29,7 +29,7 @@ struct MenuBarPlayerView: View {
         VStack(spacing: 12) {
             if let track = player.currentTrack {
                 trackInfoSection(track: track)
-                progressBarSection
+                MenuBarProgressSection()
                 playbackControlsSection
                 volumeControlSection
             } else {
@@ -78,37 +78,31 @@ struct MenuBarPlayerView: View {
         }
     }
 
-    // MARK: - Progress Bar
-
-    private var progressBarSection: some View {
-        VStack(spacing: 4) {
-            MenuBarScrubber()
-            HStack {
-                Text(Formatters.duration(player.progress))
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(Theme.ink.opacity(0.5))
-                Spacer()
-                Text(Formatters.duration(player.duration))
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(Theme.ink.opacity(0.5))
-            }
-        }
-    }
-
     // MARK: - Playback Controls
 
     private var playbackControlsSection: some View {
         HStack(spacing: 16) {
-            // Shuffle
-            Button {
-                player.toggleShuffle()
-            } label: {
-                Image(systemName: "shuffle")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(player.shuffleEnabled ? Theme.accent : Theme.ink.opacity(0.55))
+            if player.isFMMode {
+                Button {
+                    player.fmTrash()
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.ink.opacity(0.65))
+                }
+                .buttonStyle(.pressable)
+                .help("不喜欢，换一首")
+            } else {
+                Button {
+                    player.toggleShuffle()
+                } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(player.shuffleEnabled ? Theme.accent : Theme.ink.opacity(0.55))
+                }
+                .buttonStyle(.pressable)
+                .help("随机播放")
             }
-            .buttonStyle(.pressable)
-            .help("随机播放")
 
             // Previous
             Button {
@@ -116,10 +110,10 @@ struct MenuBarPlayerView: View {
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.ink.opacity(0.85))
+                    .foregroundStyle(Theme.ink.opacity(player.isFMMode ? 0.3 : 0.85))
             }
             .buttonStyle(.pressable)
-            .disabled(!player.hasCurrentTrack)
+            .disabled(!player.hasCurrentTrack || player.isFMMode)
             .help("上一首")
 
             // Play / Pause
@@ -159,16 +153,22 @@ struct MenuBarPlayerView: View {
             .disabled(!player.hasCurrentTrack)
             .help("下一首")
 
-            // Repeat
-            Button {
-                player.cycleRepeatMode()
-            } label: {
-                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(player.repeatMode != .off ? Theme.accent : Theme.ink.opacity(0.55))
+            if player.isFMMode {
+                Image(systemName: "wind")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.accent)
+                    .help("私人漫游中")
+            } else {
+                Button {
+                    player.cycleRepeatMode()
+                } label: {
+                    Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(player.repeatMode != .off ? Theme.accent : Theme.ink.opacity(0.55))
+                }
+                .buttonStyle(.pressable)
+                .help("循环模式")
             }
-            .buttonStyle(.pressable)
-            .help("循环模式")
         }
         .padding(.vertical, 2)
     }
@@ -277,9 +277,9 @@ struct MenuBarPlayerView: View {
     }
 }
 
-// MARK: - Menu Bar Scrubber
+// MARK: - Menu Bar Progress + Scrubber
 
-private struct MenuBarScrubber: View {
+private struct MenuBarProgressSection: View {
     @Environment(PlayerService.self) private var player
 
     @State private var isHovering = false
@@ -293,45 +293,66 @@ private struct MenuBarScrubber: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            let lineHeight: CGFloat = isHovering || isDragging ? 3 : 1.5
-            let thumb: CGFloat = isHovering || isDragging ? 8 : 5
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Theme.ink.opacity(0.12))
-                    .frame(height: lineHeight)
+        VStack(spacing: 4) {
+            GeometryReader { geo in
+                let width = geo.size.width
+                let lineHeight: CGFloat = isHovering || isDragging ? 3 : 1.5
+                let thumb: CGFloat = isHovering || isDragging ? 8 : 5
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Theme.ink.opacity(0.12))
+                        .frame(height: lineHeight)
 
-                Capsule()
-                    .fill(Theme.ink.opacity(0.78))
-                    .frame(width: max(0, width * CGFloat(fraction)), height: lineHeight)
+                    Capsule()
+                        .fill(Theme.ink.opacity(0.78))
+                        .frame(width: max(0, width * CGFloat(fraction)), height: lineHeight)
 
-                Circle()
-                    .fill(Theme.accent)
-                    .frame(width: thumb, height: thumb)
-                    .offset(x: width * CGFloat(fraction) - thumb / 2)
-                    .opacity(player.hasCurrentTrack ? 1 : 0)
+                    Circle()
+                        .fill(Theme.accent)
+                        .frame(width: thumb, height: thumb)
+                        .offset(x: min(max(0, width * CGFloat(fraction) - thumb / 2), max(0, width - thumb)))
+                        .opacity(player.hasCurrentTrack ? 1 : 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onHover { isHovering = $0 }
+                .animation(AppAnimation.quick, value: isHovering || isDragging)
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard player.duration > 0, width > 0 else { return }
+                            isDragging = true
+                            player.isScrubbing = true
+                            let pct = min(max(value.location.x / width, 0), 1)
+                            dragProgress = Double(pct) * player.duration
+                        }
+                        .onEnded { _ in
+                            defer {
+                                isDragging = false
+                                player.isScrubbing = false
+                            }
+                            guard isDragging else { return }
+                            player.seek(to: dragProgress)
+                        }
+                )
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onHover { isHovering = $0 }
-            .animation(AppAnimation.quick, value: isHovering || isDragging)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard player.duration > 0 else { return }
-                        isDragging = true
-                        let pct = min(max(value.location.x / width, 0), 1)
-                        dragProgress = Double(pct) * player.duration
-                    }
-                    .onEnded { value in
-                        guard player.duration > 0 else { return }
-                        let pct = min(max(value.location.x / width, 0), 1)
-                        player.seek(to: Double(pct) * player.duration)
-                        isDragging = false
-                    }
-            )
+            .frame(height: 10)
+
+            HStack {
+                Text(Formatters.duration(isDragging ? dragProgress : player.progress))
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(Theme.ink.opacity(0.5))
+                Spacer()
+                Text(Formatters.duration(player.duration))
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(Theme.ink.opacity(0.5))
+            }
         }
-        .frame(height: 10)
+        .onDisappear {
+            if isDragging {
+                isDragging = false
+                player.isScrubbing = false
+            }
+        }
     }
 }
