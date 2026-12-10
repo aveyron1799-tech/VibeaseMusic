@@ -125,9 +125,11 @@ private struct DesktopLyricsBox: View {
     private static let sumi = Color(red: 0.08, green: 0.075, blue: 0.065)
 
     private var currentLine: LyricLine? {
-        guard player.isPlaying || player.progress > 0,
+        guard settings.showDesktopLyrics,
+              player.isPlaying || player.activeLyricIndex != nil,
               let lyrics = player.lyrics, !lyrics.isEmpty,
-              let index = lyrics.activeIndex(at: player.progress + 0.2) else { return nil }
+              let index = player.activeLyricIndex,
+              lyrics.lines.indices.contains(index) else { return nil }
         return lyrics.lines[index]
     }
 

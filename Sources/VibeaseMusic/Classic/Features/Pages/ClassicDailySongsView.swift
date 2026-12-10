@@ -84,17 +84,23 @@ struct ClassicDailySongsView: View {
                         .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
                 }
                 .buttonStyle(.classicPressable)
+                .disabled(tracks.isEmpty)
+                .opacity(tracks.isEmpty ? 0.45 : 1)
             }
             .padding(20)
         }
         .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.large, style: .continuous))
     }
 
-    private var dateString: String {
+    private static let dateFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.locale = .current
         fmt.setLocalizedDateFormatFromTemplate("MMMdEEEE")
-        return fmt.string(from: .now)
+        return fmt
+    }()
+
+    private var dateString: String {
+        Self.dateFormatter.string(from: .now)
     }
 
     private func load() async {

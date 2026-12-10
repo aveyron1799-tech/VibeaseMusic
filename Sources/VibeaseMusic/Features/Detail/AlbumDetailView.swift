@@ -92,11 +92,15 @@ struct AlbumDetailView: View {
             album = response.album
             tracks = response.songs
             isLoading = false
-            if let dynamic = try? await NeteaseAPI.albumDynamic(id: albumID) {
+            async let dynamicTask = try? NeteaseAPI.albumDynamic(id: albumID)
+            async let albumsTask: NeteaseAPI.ArtistAlbumsResponse? = {
+                guard let artistID = response.album.artist?.id else { return nil }
+                return try? await NeteaseAPI.artistAlbums(id: artistID, limit: 12)
+            }()
+            if let dynamic = await dynamicTask {
                 isSubscribed = dynamic.isSub ?? false
             }
-            if let artistID = response.album.artist?.id,
-               let albums = try? await NeteaseAPI.artistAlbums(id: artistID, limit: 12) {
+            if let albums = await albumsTask {
                 otherAlbums = albums.hotAlbums.filter { $0.id != albumID }
             }
         } catch {
@@ -184,7 +188,7 @@ struct AlbumDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: 210)
+        .frame(minHeight: 200)
     }
 
     private func footer(_ album: AlbumDetail) -> some View {

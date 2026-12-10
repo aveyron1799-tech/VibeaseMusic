@@ -20,58 +20,59 @@ struct ClassicSidebarView: View, Equatable {
     @State private var avatarImage: NSImage?
 
     var body: some View {
-        List {
-            Section {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 2) {
                 row(.home, title: "推荐", icon: "house.fill")
                 row(.explore, title: "精选", icon: "square.grid.2x2.fill")
                 row(.fm, title: "漫游", icon: "wave.3.right.circle.fill")
-            }
 
-            if account.hasAuthCookie {
-                Section("我的") {
+                if account.hasAuthCookie {
+                    sectionHeader("我的")
                     row(.likedSongs, title: "我喜欢的音乐", icon: "heart.fill")
                     row(.daily, title: "每日推荐", icon: "calendar")
                     row(.recents, title: "最近播放", icon: "clock.fill")
                     row(.collections, title: "我的收藏", icon: "star.fill")
                     row(.cloud, title: "音乐云盘", icon: "icloud.fill")
-                }
 
-                if !account.createdPlaylists.isEmpty {
-                    Section {
-                        ForEach(account.createdPlaylists) { playlist in
-                            playlistRow(playlist)
-                        }
-                    } header: {
-                        HStack {
-                            Text("创建的歌单")
-                            Spacer()
-                            Button {
-                                showNewPlaylist = true
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .frame(width: 16, height: 16)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                    HStack {
+                        Text("创建的歌单")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
-                            // Align with the trailing edge of the playlist rows
-                            // (rows carry 6pt list inset + 8pt inner padding).
-                            .padding(.trailing, 14)
+                        Spacer()
+                        Button {
+                            showNewPlaylist = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .frame(width: 16, height: 16)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("新建歌单")
                     }
-                }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 14)
+                    .padding(.top, 14)
+                    .padding(.bottom, 4)
 
-                if !account.subscribedPlaylists.isEmpty {
-                    Section("收藏的歌单") {
+                    ForEach(account.createdPlaylists) { playlist in
+                        playlistRow(playlist)
+                    }
+
+                    if !account.subscribedPlaylists.isEmpty {
+                        sectionHeader("收藏的歌单")
                         ForEach(account.subscribedPlaylists) { playlist in
                             playlistRow(playlist)
                         }
                     }
                 }
             }
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
+            .padding(.top, 6)
+            .padding(.bottom, 12)
         }
-        .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .thinAutoScrollIndicators(.vertical)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -102,6 +103,15 @@ struct ClassicSidebarView: View, Equatable {
             }
             Button("取消", role: .cancel) { newPlaylistName = "" }
         }
+    }
+
+    private func sectionHeader(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.leading, 8)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
     }
 
     private func row(_ item: SidebarItem, title: LocalizedStringKey, icon: String) -> some View {
@@ -319,7 +329,7 @@ private struct ClassicSidebarRow: View {
         }
         .buttonStyle(.plain)
         .simultaneousGesture(TapGesture(count: 2).onEnded { onDoubleClick?() })
-        .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 6))
+        .padding(.trailing, 6)
     }
 
     @ViewBuilder
@@ -355,7 +365,7 @@ private struct ClassicSidebarPlaylistRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 6))
+        .padding(.trailing, 6)
     }
 
     @ViewBuilder

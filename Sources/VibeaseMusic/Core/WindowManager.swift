@@ -70,20 +70,35 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
 struct WindowAccessor: NSViewRepresentable {
     let onWindow: (NSWindow) -> Void
 
+    final class Coordinator {
+        weak var lastWindow: NSWindow?
+        var configuredToolbar = false
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
+        let coordinator = context.coordinator
         DispatchQueue.main.async {
             if let window = view.window {
-                configure(window: window)
+                configure(window: window, coordinator: coordinator)
             }
         }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        let coordinator = context.coordinator
+        if let window = nsView.window, coordinator.lastWindow === window, coordinator.configuredToolbar {
+            onWindow(window)
+            return
+        }
         DispatchQueue.main.async {
             if let window = nsView.window {
-                configure(window: window)
+                configure(window: window, coordinator: coordinator)
             }
         }
     }
@@ -95,7 +110,8 @@ struct WindowAccessor: NSViewRepresentable {
         }
     }
 
-    private func configure(window: NSWindow) {
+    private func configure(window: NSWindow, coordinator: Coordinator) {
+        coordinator.lastWindow = window
         if WindowManager.shared.mainWindow !== window {
             WindowManager.shared.mainWindow = window
             window.delegate = MainWindowDelegate.shared
@@ -111,11 +127,14 @@ struct WindowAccessor: NSViewRepresentable {
         }
         // Keep the system sidebar item, including its placement and keyboard action.
         // Suppress only this item's blue focus ring, not focus throughout the window.
-        for item in window.toolbar?.items ?? [] where
-            item.itemIdentifier == .toggleSidebar ||
-            item.itemIdentifier.rawValue == "com.apple.SwiftUI.navigationSplitView.toggleSidebar" {
-            if let view = item.view {
-                suppressSidebarFocusRing(in: view)
+        if !coordinator.configuredToolbar {
+            for item in window.toolbar?.items ?? [] where
+                item.itemIdentifier == .toggleSidebar ||
+                item.itemIdentifier.rawValue == "com.apple.SwiftUI.navigationSplitView.toggleSidebar" {
+                if let view = item.view {
+                    suppressSidebarFocusRing(in: view)
+                    coordinator.configuredToolbar = true
+                }
             }
         }
         onWindow(window)

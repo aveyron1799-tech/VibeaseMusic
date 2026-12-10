@@ -187,6 +187,25 @@ struct ArtistPortrait: View {
 
 // MARK: - Horizontal shelf
 
+@MainActor
+@Observable
+final class ShelfScrollController {
+    var canScrollLeft = false
+    var canScrollRight = false
+    weak var scrollView: ShelfNSScrollView?
+
+    func scrollByPage(direction: Int) {
+        scrollView?.scrollByPage(direction: direction)
+    }
+
+    func updateBounds(offset: CGFloat, maxOffset: CGFloat) {
+        let left = offset > 2
+        let right = maxOffset > 2 && offset < maxOffset - 2
+        if canScrollLeft != left { canScrollLeft = left }
+        if canScrollRight != right { canScrollRight = right }
+    }
+}
+
 /// A horizontal scroll section whose track reaches the column edges;
 /// the resting inset lives inside the HStack (kaset's slide-under trick).
 struct Shelf<Content: View>: View {
@@ -196,8 +215,7 @@ struct Shelf<Content: View>: View {
     var spacing: CGFloat = 22
     @ViewBuilder var content: () -> Content
 
-    @State private var isHovering = false
-    @State private var pageRequest = 0
+    @State private var controller = ShelfScrollController()
 
     private var contentHeight: CGFloat { Theme.Layout.cardSize + 86 }
 
@@ -221,7 +239,7 @@ struct Shelf<Content: View>: View {
             }
             .padding(.horizontal, Theme.Layout.contentInset)
 
-            ShelfScrollView(contentHeight: contentHeight, pageRequest: pageRequest) {
+            ShelfScrollView(contentHeight: contentHeight, controller: controller) {
                 HStack(alignment: .top, spacing: spacing) {
                     Spacer().frame(width: Theme.Layout.contentInset - spacing)
                     content()
@@ -231,15 +249,33 @@ struct Shelf<Content: View>: View {
                 .padding(.top, 8)
             }
             .frame(height: contentHeight)
-            .overlay(alignment: .leading) { pagerButton(direction: -1) }
-            .overlay(alignment: .trailing) { pagerButton(direction: 1) }
-            .onHover { isHovering = $0 }
+            .overlay {
+                ShelfPagerOverlay(controller: controller)
+            }
         }
     }
+}
 
-    private func pagerButton(direction: Int) -> some View {
-        Button {
-            pageRequest += direction
+/// Isolated hover + pager overlay so hovering never triggers `ShelfScrollView.updateNSView`.
+private struct ShelfPagerOverlay: View {
+    let controller: ShelfScrollController
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack {
+            pagerButton(direction: -1, available: controller.canScrollLeft)
+            Spacer()
+            pagerButton(direction: 1, available: controller.canScrollRight)
+        }
+        .padding(.bottom, 64)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onHover { isHovering = $0 }
+    }
+
+    private func pagerButton(direction: Int, available: Bool) -> some View {
+        let visible = isHovering && available
+        return Button {
+            controller.scrollByPage(direction: direction)
         } label: {
             Image(systemName: direction < 0 ? "arrow.left" : "arrow.right")
                 .font(.system(size: 12, weight: .medium))
@@ -249,41 +285,34 @@ struct Shelf<Content: View>: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .opacity(isHovering ? 1 : 0)
-        .offset(x: isHovering ? 0 : CGFloat(direction) * 8)
-        .allowsHitTesting(isHovering)
-        .animation(AppAnimation.spring, value: isHovering)
+        .opacity(visible ? 1 : 0)
+        .offset(x: visible ? 0 : CGFloat(direction) * 8)
+        .allowsHitTesting(visible)
+        .animation(AppAnimation.spring, value: visible)
         .padding(.horizontal, 8)
-        .padding(.bottom, 64)
     }
 }
 
 // MARK: - AppKit horizontal shelf scroll view
 
-/// A horizontal shelf that consumes vertical wheel events so they cannot leak
-/// into the page scroll view when the shelf reaches either edge.
+/// A horizontal shelf backed by `NSScrollView` so vertical wheel events
+/// pass naturally to the outer page while horizontal paging stays buttery smooth.
 struct ShelfScrollView<Content: View>: NSViewRepresentable {
     let contentHeight: CGFloat
-    var pageRequest: Int = 0
+    var controller: ShelfScrollController?
     let content: Content
 
-    init(contentHeight: CGFloat, pageRequest: Int = 0, @ViewBuilder content: () -> Content) {
+    init(contentHeight: CGFloat, controller: ShelfScrollController? = nil, @ViewBuilder content: () -> Content) {
         self.contentHeight = contentHeight
-        self.pageRequest = pageRequest
+        self.controller = controller
         self.content = content()
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    final class Coordinator {
-        var handledPageRequest = 0
     }
 
     func makeNSView(context: Context) -> ShelfNSScrollView {
         let view = ShelfNSScrollView(contentHeight: contentHeight)
-        view.setContent(AnyView(content.frame(minHeight: contentHeight, alignment: .top)))
+        view.controller = controller
+        controller?.scrollView = view
+        view.setContent(AnyView(content.frame(minHeight: contentHeight, alignment: .top).focusEffectDisabled()))
         return view
     }
 
@@ -296,22 +325,20 @@ struct ShelfScrollView<Content: View>: NSViewRepresentable {
 
     func updateNSView(_ nsView: ShelfNSScrollView, context: Context) {
         nsView.contentHeight = contentHeight
+        nsView.controller = controller
+        controller?.scrollView = nsView
         // Hosted in its own NSHostingView, so it does not inherit the app-wide setting.
         nsView.setContent(AnyView(content.frame(minHeight: contentHeight, alignment: .top)
             .focusEffectDisabled()))
-
-        let delta = pageRequest - context.coordinator.handledPageRequest
-        context.coordinator.handledPageRequest = pageRequest
-        if delta != 0 {
-            nsView.scrollByPage(direction: delta > 0 ? 1 : -1)
-        }
     }
 }
 
 final class ShelfNSScrollView: NSScrollView {
     var contentHeight: CGFloat
+    weak var controller: ShelfScrollController?
 
     private var hostingView: ShelfHostingView?
+    private var boundsObserver: NSObjectProtocol?
 
     init(contentHeight: CGFloat) {
         self.contentHeight = contentHeight
@@ -323,6 +350,21 @@ final class ShelfNSScrollView: NSScrollView {
         hasHorizontalScroller = false
         horizontalScrollElasticity = .none
         verticalScrollElasticity = .none
+
+        contentView.postsBoundsChangedNotifications = true
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: contentView, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.notifyBounds()
+            }
+        }
+    }
+
+    deinit {
+        if let boundsObserver {
+            NotificationCenter.default.removeObserver(boundsObserver)
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -348,6 +390,7 @@ final class ShelfNSScrollView: NSScrollView {
     override func layout() {
         super.layout()
         updateDocumentSize()
+        notifyBounds()
     }
 
     var horizontalOffset: CGFloat {
@@ -364,6 +407,7 @@ final class ShelfNSScrollView: NSScrollView {
         origin.x = target
         contentView.scroll(to: origin)
         reflectScrolledClipView(contentView)
+        notifyBounds()
     }
 
     func scrollByPage(direction: Int) {
@@ -378,6 +422,10 @@ final class ShelfNSScrollView: NSScrollView {
                 NSPoint(x: target, y: contentView.bounds.origin.y)
             )
         }
+    }
+
+    private func notifyBounds() {
+        controller?.updateBounds(offset: horizontalOffset, maxOffset: maxHorizontalOffset)
     }
 
     private func updateDocumentSize() {

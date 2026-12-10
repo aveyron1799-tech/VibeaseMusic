@@ -1,7 +1,9 @@
 import Foundation
 import AVFoundation
 struct Track: Codable { let id: Int; var name: String { "Track \(id)" }; var duration: Double { 60 }; func playability(privilege: Int?, isLoggedIn: Bool, vipType: Int) -> (reason: String?, unused: Int) { (nil,0) } }
-struct ParsedLyrics {}
+struct ParsedLyrics {
+    func activeIndex(at time: TimeInterval) -> Int? { nil }
+}
 enum LyricsParser { static func parse(_ input: Int) -> ParsedLyrics { ParsedLyrics() } }
 struct UserProfile { var userId: Int; var vipType = 0 }
 struct PlaylistSummary { var creator: UserProfile?; var isLikedSongsList = false }
@@ -12,7 +14,7 @@ enum NeteaseAPIError: Error { case needLogin }
 enum AudioQuality: String { case standard }
 final class SettingsManager { static let shared = SettingsManager(); var audioQuality = AudioQuality.standard; var enableUnblock = false }
 @MainActor final class NowPlayingManager { static let shared = NowPlayingManager(); func attach(to: PlayerService) {}; func updateMetadata(for: Track, duration: Double, isPlaying: Bool) {}; func updateElapsed(_ elapsed: Double, rate: Double, force: Bool = true) {} }
-enum UnblockService { struct Resolved { var url: URL; var source: String }; static func resolve(_ track: Track) async -> Resolved? { nil } }
+enum UnblockService { struct Resolved { var url: URL; var source: String }; static func resolve(_ track: Track) async -> Resolved? { nil }; static func invalidate(trackID: Int) {} }
 struct PlayRecordItem { var song: Track }
 struct CloudSongItem { var simpleSong: Track? }
 struct CloudResponse { var data: [CloudSongItem]?; var size: Int? = nil; var maxSize: Int? = nil }
@@ -47,6 +49,8 @@ enum TestError: Error { case failed }
  static func likedAlbums() async throws -> [AlbumSummary] { [] }
  static func likedArtists() async throws -> [ArtistSummary] { [] }
  static func likeTrack(id: Int, like: Bool) async throws { likeCalls += 1; try await withCheckedThrowingContinuation { likeWaiters.append($0) } }
+ static func invalidateAccountCache() {}
+ static func invalidateSongURLCache(id: Int) {}
  static func logout() async {}
  static func refreshLogin() async {}
 }

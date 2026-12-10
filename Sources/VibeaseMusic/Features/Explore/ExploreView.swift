@@ -106,13 +106,6 @@ private struct CategoryScrollMetrics: Equatable {
 
 struct ExploreView: View {
     @State private var model = ExploreViewModel.shared
-    @State private var categoryMetrics = CategoryScrollMetrics()
-    @State private var isCategoryTrackHovered = false
-    @State private var isCategoryScrolling = false
-    @State private var categoryHideTask: Task<Void, Never>?
-    @State private var categoryPosition = ScrollPosition()
-    @State private var categoryDragStartOffset: CGFloat?
-    @State private var categoryResizeQuietUntil = Date.distantPast
     @Environment(PlayerService.self) private var player
 
     var body: some View {
@@ -122,11 +115,23 @@ struct ExploreView: View {
                     .padding(.horizontal, Theme.Layout.contentInset)
                     .padding(.top, 14)
 
-                categoryChips
+                CategoryChipsBar(selectedCategory: model.selectedCategory) { category in
+                    model.select(category)
+                }
 
                 if model.selectedCategory == "排行榜" {
-                    ToplistGrid(toplists: model.toplists)
-                        .padding(.horizontal, Theme.Layout.contentInset)
+                    if model.isLoading && model.toplists.isEmpty {
+                        HStack {
+                            Spacer()
+                            InkLoader(size: 34)
+                            Spacer()
+                        }
+                        .frame(minHeight: 260)
+                        .padding(.vertical, 20)
+                    } else {
+                        ToplistGrid(toplists: model.toplists)
+                            .padding(.horizontal, Theme.Layout.contentInset)
+                    }
                 } else {
                     CardGrid {
                         ForEach(model.playlists) { playlist in
@@ -170,17 +175,44 @@ struct ExploreView: View {
         }
     }
 
-    private var categoryChips: some View {
+    private func playPlaylist(_ id: Int) {
+        Task {
+            guard let detail = try? await NeteaseAPI.playlistDetail(id: id) else { return }
+            var tracks = detail.playlist.tracks
+            if tracks.isEmpty {
+                let ids = detail.playlist.trackIds.map(\.id)
+                tracks = (try? await NeteaseAPI.songDetails(ids: Array(ids.prefix(500))))?.songs ?? []
+            }
+            guard !tracks.isEmpty else { return }
+            player.play(tracks: tracks, source: .playlist(id))
+        }
+    }
+}
+
+/// Isolated chip strip so horizontal scroll geometry updates never re-render the grid below.
+private struct CategoryChipsBar: View {
+    let selectedCategory: String
+    let onSelect: (String) -> Void
+
+    @State private var categoryMetrics = CategoryScrollMetrics()
+    @State private var isCategoryTrackHovered = false
+    @State private var isCategoryScrolling = false
+    @State private var categoryHideTask: Task<Void, Never>?
+    @State private var categoryPosition = ScrollPosition()
+    @State private var categoryDragStartOffset: CGFloat?
+    @State private var categoryResizeQuietUntil = Date.distantPast
+
+    var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Spacer().frame(width: Theme.Layout.contentInset - 8)
                 ForEach(ExploreViewModel.categories, id: \.self) { category in
                     Button {
-                        model.select(category)
+                        onSelect(category)
                     } label: {
                         Text(LocalizedStringKey(category))
                     }
-                    .buttonStyle(.chip(isSelected: model.selectedCategory == category))
+                    .buttonStyle(.chip(isSelected: selectedCategory == category))
                 }
                 Spacer().frame(width: Theme.Layout.contentInset - 8)
             }
@@ -244,18 +276,6 @@ struct ExploreView: View {
                     .onEnded { _ in categoryDragStartOffset = nil })
         }
         .frame(height: 10)
-    }
-
-    private func playPlaylist(_ id: Int) {
-        Task {
-            guard let detail = try? await NeteaseAPI.playlistDetail(id: id) else { return }
-            var tracks = detail.playlist.tracks
-            if tracks.isEmpty {
-                let ids = detail.playlist.trackIds.map(\.id)
-                tracks = (try? await NeteaseAPI.songDetails(ids: Array(ids.prefix(500))))?.songs ?? []
-            }
-            player.play(tracks: tracks, source: .playlist(id))
-        }
     }
 }
 

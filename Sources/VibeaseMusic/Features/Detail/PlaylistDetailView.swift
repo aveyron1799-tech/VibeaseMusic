@@ -5,12 +5,18 @@ import SwiftUI
 final class PlaylistDetailViewModel {
     let playlistID: Int
     var detail: PlaylistDetail?
-    var tracks: [Track] = []
+    var tracks: [Track] = [] {
+        didSet { recomputeFilteredTracks() }
+    }
     var privileges: [Int: TrackPrivilege] = [:]
     var isLoading = true
     var isLoadingMore = false
     var errorMessage: String?
-    var filter = ""
+    var filter = "" {
+        didSet { recomputeFilteredTracks() }
+    }
+    private(set) var filteredTracks: [Track] = []
+    var isSubscribedOverride: Bool?
     /// Bumped on each load so an older in-flight load can't append duplicates.
     private var loadGeneration = 0
 
@@ -18,13 +24,20 @@ final class PlaylistDetailViewModel {
         self.playlistID = playlistID
     }
 
-    var filteredTracks: [Track] {
-        let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !query.isEmpty else { return tracks }
-        return tracks.filter {
-            $0.name.lowercased().contains(query)
-                || $0.artistNames.lowercased().contains(query)
-                || $0.album.name.lowercased().contains(query)
+    var isSubscribed: Bool {
+        isSubscribedOverride ?? detail?.subscribed ?? false
+    }
+
+    private func recomputeFilteredTracks() {
+        let query = filter.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else {
+            filteredTracks = tracks
+            return
+        }
+        filteredTracks = tracks.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.artistNames.localizedCaseInsensitiveContains(query)
+                || $0.album.name.localizedCaseInsensitiveContains(query)
         }
     }
 
@@ -37,6 +50,7 @@ final class PlaylistDetailViewModel {
             let response = try await NeteaseAPI.playlistDetail(id: playlistID)
             guard generation == loadGeneration else { return }
             detail = response.playlist
+            isSubscribedOverride = nil
             tracks = response.playlist.tracks
             merge(privileges: response.privileges)
             isLoading = false
@@ -52,13 +66,36 @@ final class PlaylistDetailViewModel {
         guard let detail, tracks.count < detail.trackIds.count else { return }
         isLoadingMore = true
         defer { if generation == loadGeneration { isLoadingMore = false } }
-        let remaining = detail.trackIds.map(\.id).dropFirst(tracks.count)
-        for chunk in stride(from: 0, to: remaining.count, by: 500)
-            .map({ Array(remaining.dropFirst($0).prefix(500)) }) {
-            guard let response = try? await NeteaseAPI.songDetails(ids: chunk),
-                  generation == loadGeneration else { break }
-            tracks += response.songs
-            merge(privileges: response.privileges)
+        let remaining = Array(detail.trackIds.map(\.id).dropFirst(tracks.count))
+        let chunks = stride(from: 0, to: remaining.count, by: 500).map {
+            Array(remaining[$0..<min($0 + 500, remaining.count)])
+        }
+        // Fetch chunks in bounded concurrent batches of 3 while preserving playlist order.
+        for waveStart in stride(from: 0, to: chunks.count, by: 3) {
+            let waveEnd = min(waveStart + 3, chunks.count)
+            let responses = await withTaskGroup(of: (Int, NeteaseAPI.SongDetailResponse?).self) { group in
+                for idx in waveStart..<waveEnd {
+                    let ids = chunks[idx]
+                    group.addTask {
+                        (idx, try? await NeteaseAPI.songDetails(ids: ids))
+                    }
+                }
+                var byIdx: [Int: NeteaseAPI.SongDetailResponse] = [:]
+                for await (idx, res) in group {
+                    if let res { byIdx[idx] = res }
+                }
+                return byIdx
+            }
+            guard generation == loadGeneration else { break }
+            var appended: [Track] = []
+            for idx in waveStart..<waveEnd {
+                guard let response = responses[idx] else { return }
+                appended.append(contentsOf: response.songs)
+                merge(privileges: response.privileges)
+            }
+            if !appended.isEmpty {
+                tracks.append(contentsOf: appended)
+            }
         }
     }
 
@@ -100,14 +137,19 @@ struct PlaylistDetailView: View {
                         .padding(.horizontal, Theme.Layout.contentInset)
                         .padding(.top, 22)
 
-                    TrackListView(
-                        tracks: model.filteredTracks,
-                        privileges: model.privileges,
-                        source: .playlist(playlistID),
-                        removableFromPlaylistID: isOwnPlaylist ? playlistID : nil,
-                        onRemoved: { model.remove($0) }
-                    )
-                    .padding(.horizontal, Theme.Layout.contentInset - 10)
+                    if !model.filter.isEmpty && model.filteredTracks.isEmpty {
+                        EmptyStateView(icon: "magnifyingglass", title: "没有找到匹配的歌曲")
+                            .frame(minHeight: 220)
+                    } else {
+                        TrackListView(
+                            tracks: model.filteredTracks,
+                            privileges: model.privileges,
+                            source: .playlist(playlistID),
+                            removableFromPlaylistID: isOwnPlaylist ? playlistID : nil,
+                            onRemoved: { model.remove($0) }
+                        )
+                        .padding(.horizontal, Theme.Layout.contentInset - 10)
+                    }
 
                     if model.isLoadingMore {
                         HStack {
@@ -200,11 +242,12 @@ struct PlaylistDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: 210)
+        .frame(minHeight: 200)
     }
 
     private func actionRow(_ detail: PlaylistDetail) -> some View {
-        HStack(spacing: 10) {
+        let subscribed = model.isSubscribed
+        return HStack(spacing: 10) {
             Button {
                 player.play(tracks: playable, source: .playlist(playlistID))
             } label: {
@@ -221,10 +264,10 @@ struct PlaylistDetailView: View {
                 .buttonStyle(.inkOutline)
             } else if !isOwnPlaylist, account.isLoggedIn {
                 Button {
-                    toggleSubscribe(detail)
+                    toggleSubscribe(subscribed: subscribed)
                 } label: {
-                    Label(detail.subscribed ? String(localized: "已收藏") : String(localized: "收藏"),
-                          systemImage: detail.subscribed ? "checkmark" : "plus")
+                    Label(subscribed ? String(localized: "已收藏") : String(localized: "收藏"),
+                          systemImage: subscribed ? "checkmark" : "plus")
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.inkOutline)
@@ -264,13 +307,14 @@ struct PlaylistDetailView: View {
         }
     }
 
-    private func toggleSubscribe(_ detail: PlaylistDetail) {
+    private func toggleSubscribe(subscribed: Bool) {
+        let next = !subscribed
         Task {
             do {
-                try await NeteaseAPI.subscribePlaylist(id: playlistID, subscribe: !detail.subscribed)
-                await model.load()
-                await account.refreshLibrary()
-                ToastCenter.shared.show(detail.subscribed ? String(localized: "已取消收藏") : String(localized: "已收藏歌单"))
+                try await NeteaseAPI.subscribePlaylist(id: playlistID, subscribe: next)
+                model.isSubscribedOverride = next
+                Task { await account.refreshLibrary() }
+                ToastCenter.shared.show(next ? String(localized: "已收藏歌单") : String(localized: "已取消收藏"))
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
             }

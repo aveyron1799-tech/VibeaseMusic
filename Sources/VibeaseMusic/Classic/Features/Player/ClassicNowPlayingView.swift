@@ -42,8 +42,9 @@ struct ClassicNowPlayingView: View {
                     .background(.white.opacity(0.12), in: Circle())
             }
             .buttonStyle(.classicPressable)
-            .padding(.top, 16)
-            .padding(.leading, 20)
+            .help("收起")
+            .padding(.top, 40)
+            .padding(.leading, 24)
         }
         .ignoresSafeArea()
         // Keep clicks from falling through to the views underneath (the
@@ -94,9 +95,15 @@ struct ClassicNowPlayingView: View {
             colors = .fallback
             return
         }
-        if let image = await ImageCache.shared.image(for: url) {
-            artworkImage = image
-            colors = ArtworkPalette.extract(from: image, cacheKey: urlString)
+        let image = await ImageCache.shared.image(for: url)
+        guard !Task.isCancelled else { return }
+        artworkImage = image
+        if let image {
+            let extracted = await ArtworkPalette.extractAsync(from: image, cacheKey: urlString)
+            guard !Task.isCancelled else { return }
+            colors = extracted
+        } else {
+            colors = .fallback
         }
     }
 
@@ -194,7 +201,7 @@ struct ClassicNowPlayingView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 20) {
             if let track = player.currentTrack {
                 let liked = account.isLiked(track.id)
                 circleButton(
@@ -203,16 +210,21 @@ struct ClassicNowPlayingView: View {
                 ) {
                     Task { await account.toggleLike(trackID: track.id) }
                 }
+                .help(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+
+                ClassicAddToPlaylistButton(track: track, size: 15, isCircular: true)
             }
 
             if player.isFMMode {
                 circleButton(icon: "trash", size: 14) {
                     player.fmTrash()
                 }
+                .help("不喜欢，换一首")
             } else {
                 circleButton(icon: "backward.fill", size: 16) {
                     player.previous()
                 }
+                .help("上一首")
             }
 
             Button {
@@ -226,10 +238,12 @@ struct ClassicNowPlayingView: View {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 21, weight: .bold))
                         .foregroundStyle(.black.opacity(0.85))
+                        .offset(x: player.isPlaying ? 0 : 2)
                         .contentTransition(.symbolEffect(.replace))
                 }
             }
             .buttonStyle(.classicPressable)
+            .help(player.isPlaying ? "暂停" : "播放")
 
             circleButton(icon: "forward.fill", size: 16) {
                 player.next()
@@ -296,8 +310,12 @@ struct ClassicNowPlayingView: View {
                         startPoint: .top, endPoint: .bottom
                     )
                 )
-                .onChange(of: player.progress) {
-                    let index = lyrics.activeIndex(at: player.progress + 0.2)
+                .onAppear {
+                    activeIndex = player.activeLyricIndex
+                    if let activeIndex { proxy.scrollTo(activeIndex, anchor: .center) }
+                }
+                .onChange(of: player.activeLyricIndex) {
+                    let index = player.activeLyricIndex
                     guard index != activeIndex else { return }
                     activeIndex = index
                     guard !isUserScrolling, let index else { return }
@@ -368,7 +386,6 @@ struct ClassicNowPlayingView: View {
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .blur(radius: isActive ? 0 : 0.6)
         }
         .buttonStyle(.plain)
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: isActive)
@@ -405,7 +422,7 @@ struct ClassicNowPlayingScrubber: View {
                         .fill(.white)
                         .frame(width: thumbDiameter, height: thumbDiameter)
                         .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                        .offset(x: width * fraction - thumbDiameter / 2)
+                        .offset(x: min(max(0, width * fraction - thumbDiameter / 2), max(0, width - thumbDiameter)))
                         .opacity(isHovering || isDragging ? 1 : 0)
                 }
                 .frame(maxHeight: .infinity)
@@ -413,7 +430,7 @@ struct ClassicNowPlayingScrubber: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            guard player.duration > 0 else { return }
+                            guard player.duration > 0, width > 0 else { return }
                             isDragging = true
                             player.isScrubbing = true
                             dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
@@ -440,6 +457,12 @@ struct ClassicNowPlayingScrubber: View {
             }
             .font(.system(size: 10.5).monospacedDigit())
             .foregroundStyle(.white.opacity(0.55))
+        }
+        .onDisappear {
+            if isDragging {
+                isDragging = false
+                player.isScrubbing = false
+            }
         }
     }
 

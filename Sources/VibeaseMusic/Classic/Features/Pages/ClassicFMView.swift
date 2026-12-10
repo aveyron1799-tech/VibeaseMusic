@@ -33,12 +33,13 @@ struct ClassicFMView: View {
     private var backdrop: some View {
         ZStack {
             Color(nsColor: .windowBackgroundColor)
-            if let cover = track?.album.picUrl?.resizedImageURL(384) {
+            if let cover = track?.album.picUrl?.resizedImageURL(64) {
                 CachedAsyncImage(url: cover)
                     .scaledToFill()
-                    .blur(radius: 80)
+                    .blur(radius: 26)
                     .opacity(colorScheme == .dark ? 0.45 : 0.3)
                     .saturation(1.4)
+                    .drawingGroup()
             }
             LinearGradient(
                 colors: [.clear, Color(nsColor: .windowBackgroundColor).opacity(0.6)],
@@ -136,6 +137,7 @@ struct ClassicFMView: View {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 24, weight: .bold))
                         .foregroundStyle(.white)
+                        .offset(x: player.isPlaying ? 0 : 2)
                         .contentTransition(.symbolEffect(.replace))
                 }
             }

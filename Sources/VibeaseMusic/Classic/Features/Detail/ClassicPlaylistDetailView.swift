@@ -29,14 +29,19 @@ struct ClassicPlaylistDetailView: View {
                         .padding(.horizontal, ClassicTheme.Layout.contentInset)
                         .padding(.top, 16)
 
-                    ClassicTrackListView(
-                        tracks: model.filteredTracks,
-                        privileges: model.privileges,
-                        source: .playlist(playlistID),
-                        removableFromPlaylistID: isOwnPlaylist ? playlistID : nil,
-                        onRemoved: { model.remove($0) }
-                    )
-                    .padding(.horizontal, ClassicTheme.Layout.contentInset - 10)
+                    if !model.filter.isEmpty && model.filteredTracks.isEmpty {
+                        ClassicEmptyStateView(icon: "magnifyingglass", title: "没有找到匹配的歌曲")
+                            .frame(minHeight: 220)
+                    } else {
+                        ClassicTrackListView(
+                            tracks: model.filteredTracks,
+                            privileges: model.privileges,
+                            source: .playlist(playlistID),
+                            removableFromPlaylistID: isOwnPlaylist ? playlistID : nil,
+                            onRemoved: { model.remove($0) }
+                        )
+                        .padding(.horizontal, ClassicTheme.Layout.contentInset - 10)
+                    }
 
                     if model.isLoadingMore {
                         HStack {
@@ -125,11 +130,12 @@ struct ClassicPlaylistDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: 210)
+        .frame(minHeight: 200)
     }
 
     private func actionRow(_ detail: PlaylistDetail) -> some View {
-        HStack(spacing: 10) {
+        let subscribed = model.isSubscribed
+        return HStack(spacing: 10) {
             Button {
                 player.play(tracks: playable, source: .playlist(playlistID))
             } label: {
@@ -156,10 +162,10 @@ struct ClassicPlaylistDetailView: View {
                 .buttonStyle(.classicPressable)
             } else if !isOwnPlaylist, account.isLoggedIn {
                 Button {
-                    toggleSubscribe(detail)
+                    toggleSubscribe(subscribed: subscribed)
                 } label: {
-                    Label(detail.subscribed ? String(localized: "已收藏") : String(localized: "收藏"),
-                          systemImage: detail.subscribed ? "checkmark" : "plus")
+                    Label(subscribed ? String(localized: "已收藏") : String(localized: "收藏"),
+                          systemImage: subscribed ? "checkmark" : "plus")
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -178,6 +184,17 @@ struct ClassicPlaylistDetailView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .frame(width: 130)
+                if !model.filter.isEmpty {
+                    Button {
+                        model.filter = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清空")
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -213,13 +230,14 @@ struct ClassicPlaylistDetailView: View {
         }
     }
 
-    private func toggleSubscribe(_ detail: PlaylistDetail) {
+    private func toggleSubscribe(subscribed: Bool) {
+        let next = !subscribed
         Task {
             do {
-                try await NeteaseAPI.subscribePlaylist(id: playlistID, subscribe: !detail.subscribed)
-                await model.load()
-                await account.refreshLibrary()
-                ToastCenter.shared.show(detail.subscribed ? String(localized: "已取消收藏") : String(localized: "已收藏歌单"))
+                try await NeteaseAPI.subscribePlaylist(id: playlistID, subscribe: next)
+                model.isSubscribedOverride = next
+                Task { await account.refreshLibrary() }
+                ToastCenter.shared.show(next ? String(localized: "已收藏歌单") : String(localized: "已取消收藏"))
             } catch {
                 ToastCenter.shared.show(error.localizedDescription)
             }

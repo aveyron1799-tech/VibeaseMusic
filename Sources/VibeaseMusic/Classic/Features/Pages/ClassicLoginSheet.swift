@@ -98,12 +98,22 @@ struct ClassicLoginSheet: View {
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
 
-            Button("取消") {
-                dismiss()
+            HStack(spacing: 12) {
+                if case .failed = phase {
+                    Button("重试") {
+                        startLogin()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ClassicTheme.accent)
+                    .controlSize(.small)
+                }
+                Button("取消") {
+                    dismiss()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 12.5))
-            .foregroundStyle(.secondary)
             .padding(.bottom, 20)
         }
         .frame(width: 320)

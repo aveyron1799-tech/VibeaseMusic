@@ -5,25 +5,19 @@ import SwiftUI
 
 struct ClassicSkeletonView: View {
     var cornerRadius: CGFloat = ClassicTheme.Radius.standard
+    @State private var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-            let phase = context.date.timeIntervalSinceReferenceDate
-                .truncatingRemainder(dividingBy: 1.5) / 1.5
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(.quaternary.opacity(0.5))
-                .overlay(
-                    GeometryReader { geo in
-                        LinearGradient(
-                            colors: [.clear, .primary.opacity(0.08), .clear],
-                            startPoint: .leading, endPoint: .trailing
-                        )
-                        .frame(width: geo.size.width * 0.6)
-                        .offset(x: (geo.size.width * 1.6) * phase - geo.size.width * 0.6)
-                    }
-                )
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        }
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(.quaternary.opacity(0.55))
+            .opacity(reduceMotion ? 0.85 : (pulse ? 0.45 : 1.0))
+            .onAppear {
+                guard !reduceMotion, !pulse else { return }
+                withAnimation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
     }
 }
 
@@ -164,8 +158,7 @@ struct ClassicPlayCountBadge: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 7)
         .padding(.vertical, 3.5)
-        .background(.black.opacity(0.35), in: Capsule())
-        .background(.ultraThinMaterial.opacity(0.6), in: Capsule())
+        .background(.black.opacity(0.55), in: Capsule())
     }
 }
 
@@ -211,6 +204,7 @@ struct ClassicPlayOverlayButton: View {
             Image(systemName: "play.fill")
                 .font(.system(size: size * 0.38, weight: .bold))
                 .foregroundStyle(.white)
+                .offset(x: 1)
                 .frame(width: size, height: size)
                 .background(ClassicTheme.accent.opacity(0.92), in: Circle())
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 3)

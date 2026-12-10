@@ -10,6 +10,7 @@ struct MainWindow: View {
     @State private var selection: SidebarItem = .home
     @State private var path = NavigationPath()
     @State private var showLogin = false
+    @State private var loginActionID = UUID()
     @State private var searchText = ""
     @State private var searchSuggestions: [SearchSuggestion] = []
     @State private var searchFocused = false
@@ -123,7 +124,6 @@ struct MainWindow: View {
         .onChange(of: selection) {
             searchSuggestions = []
         }
-        .environment(\.openLogin, { showLogin = true })
         .task {
             DesktopLyricsController.shared.sync(with: settings.showDesktopLyrics)
             await account.bootstrap()
@@ -161,6 +161,7 @@ struct MainWindow: View {
                     .padding(.top, 12)
             }
         }
+        .environment(\.openLogin, OpenLoginAction(id: loginActionID) { showLogin = true })
         .animation(AppAnimation.smooth, value: player.showNowPlaying)
         .animation(.spring(duration: 0.3), value: toasts.current)
     }
@@ -182,7 +183,7 @@ struct MainWindow: View {
         }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded {
-            searchFocused = false
+            if searchFocused { searchFocused = false }
         })
     }
 
@@ -367,8 +368,19 @@ struct SearchFieldView: View {
                     focused = false
                 }
                 .onChange(of: focused) { isFocused = focused }
-                .onChange(of: text) { isFocused = true }
+                .onChange(of: text) { if focused { isFocused = true } }
                 .onChange(of: isFocused) { if !isFocused { focused = false } }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.ink.opacity(0.38))
+                }
+                .buttonStyle(.plain)
+                .help("清空")
+            }
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 5)

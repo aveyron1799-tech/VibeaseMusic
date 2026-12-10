@@ -49,7 +49,8 @@ struct ClassicHomeView: View {
             HStack(spacing: 16) {
                 ForEach(0..<3, id: \.self) { _ in
                     ClassicSkeletonView(cornerRadius: ClassicTheme.Radius.large)
-                        .frame(width: 230, height: 132)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 166)
                 }
             }
             ClassicSkeletonShelf()
@@ -88,7 +89,7 @@ struct ClassicHomeView: View {
             }
 
             if !model.toplists.isEmpty {
-                ClassicShelf(title: "排行榜", seeAll: nil) {
+                ClassicShelf(title: "排行榜", destination: .toplists) {
                     ForEach(model.toplists) { toplist in
                         NavigationLink(value: Destination.playlist(toplist.id)) {
                             toplistCard(toplist)
@@ -290,6 +291,7 @@ struct ClassicHomeView: View {
                     tracks = full.songs
                 }
             }
+            guard !tracks.isEmpty else { return }
             player.play(tracks: tracks, source: .playlist(id))
         }
     }

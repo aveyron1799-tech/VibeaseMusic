@@ -22,7 +22,8 @@ enum NeteaseAPIError: LocalizedError {
 final class NeteaseClient: @unchecked Sendable {
     static let shared = NeteaseClient()
 
-    private static let log = Logger(subsystem: "im.missuo.kumone", category: "api")
+    private static let log = Logger(subsystem: "com.vibease.music", category: "api")
+    private static let decoder = JSONDecoder()
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
@@ -36,6 +37,8 @@ final class NeteaseClient: @unchecked Sendable {
         let config = URLSessionConfiguration.default
         config.httpShouldSetCookies = false
         config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        config.httpMaximumConnectionsPerHost = 12
         config.timeoutIntervalForRequest = 15
         session = URLSession(configuration: config)
 
@@ -190,16 +193,43 @@ final class NeteaseClient: @unchecked Sendable {
         return data
     }
 
-    /// Performs a request and decodes the response, surfacing business-level errors.
-    func decoded<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let code = obj["code"] as? Int, code != 200 {
-            if code == 301 { throw NeteaseAPIError.needLogin }
-            let message = (obj["message"] as? String) ?? (obj["msg"] as? String)
-            throw NeteaseAPIError.business(code: code, message: message)
+    private struct ResponseEnvelope<Payload: Decodable>: Decodable {
+        let code: Int?
+        let message: String?
+        let msg: String?
+        let payload: Payload?
+
+        private enum CodingKeys: String, CodingKey {
+            case code, message, msg
         }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            code = try? c.decode(Int.self, forKey: .code)
+            message = try? c.decode(String.self, forKey: .message)
+            msg = try? c.decode(String.self, forKey: .msg)
+            if let code, code != 200 {
+                payload = nil
+            } else {
+                payload = try Payload(from: decoder)
+            }
+        }
+    }
+
+    /// Performs a single-pass decode, surfacing business-level errors without double-parsing.
+    func decoded<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do {
-            return try JSONDecoder().decode(T.self, from: data)
+            let envelope = try Self.decoder.decode(ResponseEnvelope<T>.self, from: data)
+            if let code = envelope.code, code != 200 {
+                if code == 301 { throw NeteaseAPIError.needLogin }
+                throw NeteaseAPIError.business(code: code, message: envelope.message ?? envelope.msg)
+            }
+            guard let payload = envelope.payload else {
+                throw NeteaseAPIError.decoding("Missing payload for \(String(describing: T.self))")
+            }
+            return payload
+        } catch let apiError as NeteaseAPIError {
+            throw apiError
         } catch {
             Self.log.error("Decoding \(String(describing: T.self)) failed: \(error)")
             throw NeteaseAPIError.decoding(String(describing: error))

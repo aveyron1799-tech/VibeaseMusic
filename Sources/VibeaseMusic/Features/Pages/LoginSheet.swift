@@ -53,10 +53,18 @@ struct LoginSheet: View {
             .foregroundStyle(Theme.ink.opacity(0.55))
             .animation(AppAnimation.quick, value: phase)
 
-            Button("取消") {
-                dismiss()
+            HStack(spacing: 10) {
+                if case .failed = phase {
+                    Button("重试") {
+                        startLogin()
+                    }
+                    .buttonStyle(.ink)
+                }
+                Button("取消") {
+                    dismiss()
+                }
+                .buttonStyle(.inkOutline)
             }
-            .buttonStyle(.inkOutline)
             .padding(.bottom, 24)
         }
         .frame(width: 340)

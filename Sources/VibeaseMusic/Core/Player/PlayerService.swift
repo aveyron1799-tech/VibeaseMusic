@@ -77,6 +77,9 @@ final class PlayerService {
         fmHistory.reversed().filter { $0.id != currentTrack?.id }
     }
     private(set) var lyrics: ParsedLyrics?
+    /// Index into `lyrics?.lines`, updated only when the active line actually changes
+    /// so lyric views avoid re-evaluating on every 5Hz progress tick.
+    private(set) var activeLyricIndex: Int?
     var activePanel: RightPanel?
     var showNowPlaying = false
 
@@ -107,10 +110,14 @@ final class PlayerService {
     private var scrobbled = false
     private var resolveTask: Task<Void, Never>?
     private var lyricsTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
     private var fmTask: Task<Void, Never>?
     private var fmGeneration = 0
     private var fmSessionVersion: Int?
     private static let stateWriter = DispatchQueue(label: "com.vibease.music.player-state")
+    private nonisolated static let stateWriteLock = NSLock()
+    private nonisolated(unsafe) static var pendingSnapshot: (state: PersistedState, url: URL)?
+    private nonisolated(unsafe) static var writeScheduled = false
 
     private init() {
         engine.actionAtItemEnd = .pause
@@ -127,6 +134,10 @@ final class PlayerService {
                 let seconds = time.seconds
                 if seconds.isFinite, abs(seconds - self.progress) > 0.05 {
                     self.progress = seconds
+                    let nextLyric = self.lyrics?.activeIndex(at: seconds + 0.2)
+                    if nextLyric != self.activeLyricIndex {
+                        self.activeLyricIndex = nextLyric
+                    }
                     NowPlayingManager.shared.updateElapsed(seconds, rate: self.isPlaying ? 1 : 0, force: false)
                 }
             }
@@ -253,6 +264,10 @@ final class PlayerService {
 
     func seek(to seconds: TimeInterval) {
         progress = seconds
+        let nextLyric = lyrics?.activeIndex(at: seconds + 0.2)
+        if nextLyric != activeLyricIndex {
+            activeLyricIndex = nextLyric
+        }
         engine.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero)
         NowPlayingManager.shared.updateElapsed(seconds, rate: isPlaying ? 1 : 0)
@@ -353,6 +368,7 @@ final class PlayerService {
             resolveGeneration += 1
             resolveTask?.cancel()
             lyricsTask?.cancel()
+            prefetchTask?.cancel()
             removeCurrentItemObservers()
             engine.replaceCurrentItem(with: nil)
         }
@@ -499,6 +515,7 @@ final class PlayerService {
         isScrubbing = false
         resolveTask?.cancel()
         lyricsTask?.cancel()
+        prefetchTask?.cancel()
         removeCurrentItemObservers()
         engine.pause()
         engine.replaceCurrentItem(with: nil)
@@ -509,6 +526,7 @@ final class PlayerService {
         unblockSource = nil
         isTrial = false
         lyrics = nil
+        activeLyricIndex = nil
         scrobbled = false
         isPlaying = autoplay
         resolveGeneration += 1
@@ -552,6 +570,7 @@ final class PlayerService {
         guard !Task.isCancelled, generation == resolveGeneration else { return }
 
         guard let url = resolvedURL else {
+            NeteaseAPI.invalidateSongURLCache(id: track.id)
             consecutiveFailures += 1
             let reason = track.playability(privilege: nil,
                                            isLoggedIn: AccountStore.shared.isLoggedIn,
@@ -598,6 +617,7 @@ final class PlayerService {
                             )
                         }
                     }
+                    self.scheduleNextTrackPrefetch(generation: generation)
                 case .failed:
                     self.handleItemFailure(item, generation: generation, error: item.error)
                 default:
@@ -628,6 +648,10 @@ final class PlayerService {
         guard generation == resolveGeneration, engine.currentItem === item else { return }
         guard failureHandledGeneration != generation else { return }
         failureHandledGeneration = generation
+        if let id = currentTrack?.id {
+            NeteaseAPI.invalidateSongURLCache(id: id)
+            UnblockService.invalidate(trackID: id)
+        }
 
         let shouldAdvance = isPlaying
         isBuffering = false
@@ -665,7 +689,39 @@ final class PlayerService {
         guard !Task.isCancelled, generation == resolveGeneration else { return }
         // A nil response means the request failed or the song has no lyrics.
         // Keep nil only for the loading state; an empty value is terminal.
-        lyrics = response.map(LyricsParser.parse) ?? ParsedLyrics()
+        let parsed = response.map(LyricsParser.parse) ?? ParsedLyrics()
+        lyrics = parsed
+        activeLyricIndex = parsed.activeIndex(at: progress + 0.2)
+    }
+
+    private func scheduleNextTrackPrefetch(generation: Int) {
+        prefetchTask?.cancel()
+        let nextTrack: Track?
+        if isFMMode {
+            nextTrack = fmUpcoming.first
+        } else if let firstPlayNext = playNextList.first {
+            nextTrack = firstPlayNext
+        } else if !activeQueue.isEmpty {
+            let nextIdx = currentIndex + 1
+            if activeQueue.indices.contains(nextIdx) {
+                nextTrack = activeQueue[nextIdx]
+            } else if repeatMode == .all, let first = activeQueue.first {
+                nextTrack = first
+            } else {
+                nextTrack = nil
+            }
+        } else {
+            nextTrack = nil
+        }
+        guard let nextTrack else { return }
+        let quality = SettingsManager.shared.audioQuality.rawValue
+        prefetchTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled, generation == resolveGeneration else { return }
+            async let warmURL: Void = { _ = try? await NeteaseAPI.songURL(ids: [nextTrack.id], level: quality) }()
+            async let warmLyric: Void = { _ = try? await NeteaseAPI.lyric(id: nextTrack.id) }()
+            _ = await (warmURL, warmLyric)
+        }
     }
 
     // MARK: - Scrobble
@@ -711,16 +767,40 @@ final class PlayerService {
             currentIndex: currentIndex, shuffledQueue: shuffledQueue, source: source
         )
         let url = Self.stateFileURL
-        // Enqueue directly on one FIFO queue; independently scheduled Tasks can
-        // reorder snapshots before they reach a writer actor.
-        Self.stateWriter.async {
-            guard let data = try? JSONEncoder().encode(state) else { return }
-            try? data.write(to: url, options: .atomic)
+        // Coalesce burst mutations while still draining in strict FIFO order on stateWriter.
+        Self.stateWriteLock.lock()
+        Self.pendingSnapshot = (state, url)
+        let shouldSchedule = !Self.writeScheduled
+        if shouldSchedule { Self.writeScheduled = true }
+        Self.stateWriteLock.unlock()
+        if shouldSchedule {
+            Self.stateWriter.async {
+                Self.drainPendingStateWrites()
+            }
+        }
+    }
+
+    private nonisolated static func drainPendingStateWrites() {
+        while true {
+            stateWriteLock.lock()
+            let item = pendingSnapshot
+            pendingSnapshot = nil
+            if item == nil {
+                writeScheduled = false
+                stateWriteLock.unlock()
+                return
+            }
+            stateWriteLock.unlock()
+            if let item, let data = try? JSONEncoder().encode(item.state) {
+                try? data.write(to: item.url, options: .atomic)
+            }
         }
     }
 
     func flushPendingStateWrites() {
-        Self.stateWriter.sync {}
+        Self.stateWriter.sync {
+            Self.drainPendingStateWrites()
+        }
     }
 
     private func restoreState() {

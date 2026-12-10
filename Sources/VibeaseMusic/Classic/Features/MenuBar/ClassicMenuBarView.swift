@@ -30,7 +30,7 @@ struct ClassicMenuBarPlayerView: View {
         VStack(spacing: 12) {
             if let track = player.currentTrack {
                 trackInfoSection(track: track)
-                progressBarSection
+                ClassicMenuBarProgressSection()
                 playbackControlsSection
                 volumeControlSection
             } else {
@@ -84,37 +84,31 @@ struct ClassicMenuBarPlayerView: View {
         }
     }
 
-    // MARK: - Progress Bar
-
-    private var progressBarSection: some View {
-        VStack(spacing: 4) {
-            ClassicMenuBarScrubber()
-            HStack {
-                Text(Formatters.duration(player.progress))
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(Formatters.duration(player.duration))
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
     // MARK: - Playback Controls
 
     private var playbackControlsSection: some View {
         HStack(spacing: 16) {
-            // Shuffle
-            Button {
-                player.toggleShuffle()
-            } label: {
-                Image(systemName: "shuffle")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(player.shuffleEnabled ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.secondary))
+            if player.isFMMode {
+                Button {
+                    player.fmTrash()
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("不喜欢，换一首")
+            } else {
+                Button {
+                    player.toggleShuffle()
+                } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(player.shuffleEnabled ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.secondary))
+                }
+                .buttonStyle(.plain)
+                .help("随机播放")
             }
-            .buttonStyle(.plain)
-            .help("随机播放")
 
             // Previous
             Button {
@@ -122,10 +116,10 @@ struct ClassicMenuBarPlayerView: View {
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(player.isFMMode ? .tertiary : .primary)
             }
             .buttonStyle(.plain)
-            .disabled(!player.hasCurrentTrack)
+            .disabled(!player.hasCurrentTrack || player.isFMMode)
             .help("上一首")
 
             // Play / Pause
@@ -147,6 +141,8 @@ struct ClassicMenuBarPlayerView: View {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 14, weight: .bold))
                             .foregroundStyle(.white)
+                            .offset(x: player.isPlaying ? 0 : 1)
+                            .contentTransition(.symbolEffect(.replace))
                     }
                 }
             }
@@ -166,16 +162,22 @@ struct ClassicMenuBarPlayerView: View {
             .disabled(!player.hasCurrentTrack)
             .help("下一首")
 
-            // Repeat
-            Button {
-                player.cycleRepeatMode()
-            } label: {
-                Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(player.repeatMode != .off ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.secondary))
+            if player.isFMMode {
+                Image(systemName: "wave.3.right.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(ClassicTheme.accent)
+                    .help("私人漫游中")
+            } else {
+                Button {
+                    player.cycleRepeatMode()
+                } label: {
+                    Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(player.repeatMode != .off ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.secondary))
+                }
+                .buttonStyle(.plain)
+                .help("循环模式")
             }
-            .buttonStyle(.plain)
-            .help("循环模式")
         }
         .padding(.vertical, 2)
     }
@@ -284,9 +286,9 @@ struct ClassicMenuBarPlayerView: View {
     }
 }
 
-// MARK: - Menu Bar Scrubber
+// MARK: - Menu Bar Progress + Scrubber
 
-private struct ClassicMenuBarScrubber: View {
+private struct ClassicMenuBarProgressSection: View {
     @Environment(PlayerService.self) private var player
     @Environment(\.colorScheme) private var colorScheme
 
@@ -300,35 +302,56 @@ private struct ClassicMenuBarScrubber: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.12))
-                    .frame(height: 3.5)
+        VStack(spacing: 4) {
+            GeometryReader { geo in
+                let width = geo.size.width
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.12))
+                        .frame(height: 3.5)
 
-                Capsule()
-                    .fill(ClassicTheme.accent)
-                    .frame(width: max(0, width * CGFloat(fraction)), height: 3.5)
+                    Capsule()
+                        .fill(ClassicTheme.accent)
+                        .frame(width: max(0, width * CGFloat(fraction)), height: 3.5)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard player.duration > 0, width > 0 else { return }
+                            isDragging = true
+                            player.isScrubbing = true
+                            let pct = min(max(value.location.x / width, 0), 1)
+                            dragProgress = Double(pct) * player.duration
+                        }
+                        .onEnded { _ in
+                            defer {
+                                isDragging = false
+                                player.isScrubbing = false
+                            }
+                            guard isDragging else { return }
+                            player.seek(to: dragProgress)
+                        }
+                )
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard player.duration > 0 else { return }
-                        isDragging = true
-                        let pct = min(max(value.location.x / width, 0), 1)
-                        dragProgress = Double(pct) * player.duration
-                    }
-                    .onEnded { value in
-                        guard player.duration > 0 else { return }
-                        let pct = min(max(value.location.x / width, 0), 1)
-                        player.seek(to: Double(pct) * player.duration)
-                        isDragging = false
-                    }
-            )
+            .frame(height: 10)
+
+            HStack {
+                Text(Formatters.duration(isDragging ? dragProgress : player.progress))
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(Formatters.duration(player.duration))
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
         }
-        .frame(height: 10)
+        .onDisappear {
+            if isDragging {
+                isDragging = false
+                player.isScrubbing = false
+            }
+        }
     }
 }

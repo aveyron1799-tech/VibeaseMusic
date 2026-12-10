@@ -99,14 +99,11 @@ struct ClassicSettingsView: View {
     }
 
     private func clearCache() {
-        let dir = cacheDirectory
-        DispatchQueue.global(qos: .utility).async {
-            try? FileManager.default.removeItem(at: dir)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            DispatchQueue.main.async {
-                cacheSize = String(localized: "0 字节")
-                ToastCenter.shared.show(String(localized: "缓存已清除"))
-            }
+        NeteaseAPI.clearCache()
+        Task {
+            await ImageCache.shared.clearAll()
+            cacheSize = String(localized: "0 字节")
+            ToastCenter.shared.show(String(localized: "缓存已清除"))
         }
     }
 }

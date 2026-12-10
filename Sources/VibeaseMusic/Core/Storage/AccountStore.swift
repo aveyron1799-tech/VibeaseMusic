@@ -153,6 +153,7 @@ final class AccountStore {
 
     private func clearLibrary() {
         PlayerService.shared.accountSessionDidChange()
+        NeteaseAPI.invalidateAccountCache()
         pendingLikes = []
         likesRevision += 1
         likedTrackIDs = []

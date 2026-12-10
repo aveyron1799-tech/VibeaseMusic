@@ -11,6 +11,7 @@ struct ClassicMainWindow: View {
     @State private var selection: SidebarItem = .home
     @State private var path = NavigationPath()
     @State private var showLogin = false
+    @State private var loginActionID = UUID()
     @State private var searchText = ""
     @State private var searchSuggestions: [ClassicSearchSuggestion] = []
     @State private var searchFocused = false
@@ -108,7 +109,6 @@ struct ClassicMainWindow: View {
         .onChange(of: selection) {
             searchSuggestions = []
         }
-        .environment(\.openLogin, { showLogin = true })
         .task {
             DesktopLyricsController.shared.sync(with: settings.showDesktopLyrics)
             await account.bootstrap()
@@ -140,6 +140,7 @@ struct ClassicMainWindow: View {
                     .padding(.top, 12)
             }
         }
+        .environment(\.openLogin, OpenLoginAction(id: loginActionID) { showLogin = true })
         .animation(ClassicAnimation.smooth, value: player.showNowPlaying)
         .animation(.spring(duration: 0.3), value: toasts.current)
     }
@@ -161,7 +162,7 @@ struct ClassicMainWindow: View {
         }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded {
-            searchFocused = false
+            if searchFocused { searchFocused = false }
         })
     }
 
@@ -343,8 +344,19 @@ struct ClassicSearchFieldView: View {
                     focused = false
                 }
                 .onChange(of: focused) { isFocused = focused }
-                .onChange(of: text) { isFocused = true }
+                .onChange(of: text) { if focused { isFocused = true } }
                 .onChange(of: isFocused) { if !isFocused { focused = false } }
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("清空")
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)

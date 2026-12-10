@@ -1,7 +1,27 @@
 import SwiftUI
 
+struct OpenLoginAction: Equatable {
+    static let empty = OpenLoginAction(id: UUID(uuidString: "00000000-0000-0000-0000-000000000000")!) {}
+
+    let id: UUID
+    private let handler: () -> Void
+
+    init(id: UUID, _ handler: @escaping () -> Void) {
+        self.id = id
+        self.handler = handler
+    }
+
+    func callAsFunction() {
+        handler()
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
 extension EnvironmentValues {
-    @Entry var openLogin: () -> Void = {}
+    @Entry var openLogin = OpenLoginAction.empty
 }
 
 struct PlayerChromeModifier: ViewModifier {
