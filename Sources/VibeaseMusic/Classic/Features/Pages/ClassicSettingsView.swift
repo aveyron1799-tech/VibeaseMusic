@@ -40,6 +40,10 @@ struct ClassicSettingsView: View {
                 Text("在屏幕上悬浮显示当前歌词，可拖动调整位置")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Toggle("菜单栏弥散渐变", isOn: $settings.menuBarDiffusedGradient)
+                Text("在菜单栏液态玻璃面板中叠加随封面变化的弥散光晕")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("存储") {

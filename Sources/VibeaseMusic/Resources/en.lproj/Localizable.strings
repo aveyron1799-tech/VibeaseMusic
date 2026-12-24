@@ -234,6 +234,8 @@
 "显示歌词翻译" = "Show Lyrics Translation";
 "桌面歌词" = "Desktop Lyrics";
 "在屏幕上悬浮显示当前歌词，可拖动调整位置" = "Float the current lyric line on screen; drag to reposition";
+"菜单栏弥散渐变" = "Menu Bar Diffused Gradient";
+"在菜单栏液态玻璃面板中叠加随封面变化的弥散光晕" = "Blend a subtle artwork-driven diffused glow into the Liquid Glass menu bar panel";
 "存储" = "Storage";
 "图片缓存" = "Image Cache";
 "清除缓存" = "Clear Cache";

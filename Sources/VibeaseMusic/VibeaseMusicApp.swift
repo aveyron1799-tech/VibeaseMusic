@@ -83,31 +83,6 @@ struct VibeaseMusicApp: App {
             }
         }
 
-        MenuBarExtra {
-            Group {
-                switch settings.uiTheme {
-                case .washi: MenuBarPlayerView()
-                case .classic: ClassicMenuBarPlayerView()
-                }
-            }
-                .environment(player)
-                .environment(account)
-                .environment(settings)
-                .tint(themeAccent)
-                // No system focus ring on buttons; hover and press states carry the feedback.
-                .focusEffectDisabled()
-                .preferredColorScheme(settings.appearance.colorScheme)
-        } label: {
-            Group {
-                switch settings.uiTheme {
-                case .washi: MenuBarStatusLabel()
-                case .classic: ClassicMenuBarStatusLabel()
-                }
-            }
-                .environment(player)
-        }
-        .menuBarExtraStyle(.window)
-
         Settings {
             Group {
                 switch settings.uiTheme {
@@ -141,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.applicationIconImage = icon
         }
         ImageCache.pruneDiskCacheInBackground()
+        MenuBarPanelController.shared.install()
         // Space toggles play/pause unless a text field is being edited.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             let noModifiers = event.modifierFlags

@@ -54,6 +54,10 @@ struct SettingsView: View {
                     SettingsRow("桌面歌词", note: "在屏幕上悬浮显示当前歌词，可拖动调整位置") {
                         SettingsToggle("桌面歌词", isOn: $settings.showDesktopLyrics)
                     }
+                    SettingsDivider()
+                    SettingsRow("菜单栏弥散渐变", note: "在菜单栏液态玻璃面板中叠加随封面变化的弥散光晕") {
+                        SettingsToggle("菜单栏弥散渐变", isOn: $settings.menuBarDiffusedGradient)
+                    }
                 }
 
                 SettingsSection("存储") {
