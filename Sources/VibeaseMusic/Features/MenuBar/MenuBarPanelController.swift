@@ -13,6 +13,7 @@ final class MenuBarPanelController: NSObject {
 
     private var statusItem: NSStatusItem?
     private var statusWidthConstraint: NSLayoutConstraint?
+    private var labelHostingView: ClickThroughHostingView?
     private var panel: MenuBarGlassPanel?
     private var hostingView: NSHostingView<AnyView>?
     private var glassEffectView: NSView? // NSGlassEffectView on macOS 26+
@@ -20,6 +21,15 @@ final class MenuBarPanelController: NSObject {
     private var localEventMonitor: Any?
     private var lastObservedHasTrack = false
     private var observing = false
+
+    private lazy var idleTemplateImage: NSImage = MenuBarBeamedNotesIcon.makeTemplateImage()
+    // Setting a 1×1 transparent non-template image signals AppKit's menu bar replicants
+    // to dim the live SwiftUI playing pill on inactive displays instead of keeping it at full brightness.
+    private lazy var playingSentinelImage: NSImage = {
+        let image = NSImage(size: NSSize(width: 1, height: 1))
+        image.isTemplate = false
+        return image
+    }()
 
     private override init() {
         super.init()
@@ -41,6 +51,7 @@ final class MenuBarPanelController: NSObject {
             button.target = self
             button.action = #selector(togglePanel(_:))
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            button.imagePosition = .imageOnly
             button.setAccessibilityTitle("VibeaseMusic")
 
             let initialWidth = statusItemWidth
@@ -53,6 +64,7 @@ final class MenuBarPanelController: NSObject {
             )
             labelView.translatesAutoresizingMaskIntoConstraints = false
             button.addSubview(labelView)
+            self.labelHostingView = labelView
             let widthConstraint = labelView.widthAnchor.constraint(equalToConstant: initialWidth)
             self.statusWidthConstraint = widthConstraint
             NSLayoutConstraint.activate([
@@ -63,23 +75,45 @@ final class MenuBarPanelController: NSObject {
                 widthConstraint,
                 labelView.heightAnchor.constraint(equalToConstant: 22),
             ])
-            item.length = initialWidth
         }
         statusItem = item
+        updateStatusItemPresentation()
         lastObservedHasTrack = PlayerService.shared.hasCurrentTrack
         startObserving()
     }
 
-    private var statusItemWidth: CGFloat {
-        // Playing: comfortable 52pt black capsule; Idle: tight 18pt matching neighboring native icons.
-        (PlayerService.shared.isPlaying && PlayerService.shared.hasCurrentTrack) ? 52 : 18
+    private var isShowingPlayingPill: Bool {
+        PlayerService.shared.isPlaying && PlayerService.shared.hasCurrentTrack
     }
 
-    private func updateStatusItemSize() {
+    private var statusItemWidth: CGFloat {
+        // Playing: comfortable 52pt black capsule; Idle: tight 18pt matching neighboring native icons.
+        isShowingPlayingPill ? 52 : 18
+    }
+
+    private func updateStatusItemPresentation() {
         let targetWidth = statusItemWidth
         if statusWidthConstraint?.constant != targetWidth {
             statusWidthConstraint?.constant = targetWidth
+        }
+        if statusItem?.length != targetWidth {
             statusItem?.length = targetWidth
+        }
+        guard let button = statusItem?.button else { return }
+        if isShowingPlayingPill {
+            if button.image !== playingSentinelImage {
+                button.image = playingSentinelImage
+            }
+            if labelHostingView?.isHidden != false {
+                labelHostingView?.isHidden = false
+            }
+        } else {
+            if labelHostingView?.isHidden != true {
+                labelHostingView?.isHidden = true
+            }
+            if button.image !== idleTemplateImage {
+                button.image = idleTemplateImage
+            }
         }
     }
 
@@ -230,7 +264,7 @@ final class MenuBarPanelController: NSObject {
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.updateStatusItemSize()
+                self.updateStatusItemPresentation()
                 self.syncAppearance()
                 let curHasTrack = PlayerService.shared.hasCurrentTrack
                 if curHasTrack != self.lastObservedHasTrack {

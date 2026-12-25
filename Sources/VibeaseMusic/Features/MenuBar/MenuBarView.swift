@@ -77,64 +77,107 @@ struct MenuBarStatusLabel: View {
 
 /// Sculpted beamed double-note icon (Option C), tightly normalized to its bounding box
 /// and drawn as separate non-cancelling primitives so overlapping stems and beam stay solid.
-private struct MenuBarBeamedNotesIcon: View {
+struct MenuBarBeamedNotesIcon: View {
+    private static let designSize = CGSize(width: 15.2, height: 18.2)
+    static let iconSize = CGSize(width: 14, height: 15.5)
+
+    private struct Primitives {
+        let filledParts: [Path]
+        let beam: Path
+        let beamLineWidth: CGFloat
+    }
+
+    private static func primitives(in rect: CGRect) -> Primitives {
+        let sx = rect.width / designSize.width
+        let sy = rect.height / designSize.height
+        let ox = rect.minX
+        let oy = rect.minY
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: ox + x * sx, y: oy + y * sy)
+        }
+
+        // Left & right plump noteheads
+        let headR: CGFloat = 3.05
+        let leftHead = Path(ellipseIn: CGRect(
+            x: ox + (3.05 - headR) * sx,
+            y: oy + (15.15 - headR) * sy,
+            width: headR * 2 * sx,
+            height: headR * 2 * sy
+        ))
+        let rightHead = Path(ellipseIn: CGRect(
+            x: ox + (12.15 - headR) * sx,
+            y: oy + (13.15 - headR) * sy,
+            width: headR * 2 * sx,
+            height: headR * 2 * sy
+        ))
+
+        // Left & right stems
+        let leftStem = Path(roundedRect: CGRect(
+            x: ox + 4.20 * sx,
+            y: oy + 3.45 * sy,
+            width: 1.90 * sx,
+            height: 11.85 * sy
+        ), cornerRadius: 0.9 * sx)
+        let rightStem = Path(roundedRect: CGRect(
+            x: ox + 13.30 * sx,
+            y: oy + 1.15 * sy,
+            width: 1.90 * sx,
+            height: 12.15 * sy
+        ), cornerRadius: 0.9 * sx)
+
+        // Slanted top beam drawn independently (no winding-rule hole where beam meets stems)
+        var beam = Path()
+        beam.move(to: p(5.15, 4.00))
+        beam.addLine(to: p(14.25, 1.70))
+
+        return Primitives(
+            filledParts: [leftHead, rightHead, leftStem, rightStem],
+            beam: beam,
+            beamLineWidth: 3.15 * min(sx, sy)
+        )
+    }
+
+    /// Renders a native template `NSImage` for `NSStatusBarButton.image` so AppKit
+    /// applies menu bar vibrancy and dims the icon on inactive displays.
+    static func makeTemplateImage() -> NSImage {
+        // Leave slight padding around the 14×15.5 bounds so rounded beam caps are never clipped.
+        let canvasSize = NSSize(width: iconSize.width + 2, height: iconSize.height + 2.5)
+        let drawRect = CGRect(
+            x: (canvasSize.width - iconSize.width) / 2,
+            y: (canvasSize.height - iconSize.height) / 2,
+            width: iconSize.width,
+            height: iconSize.height
+        )
+        let image = NSImage(size: canvasSize, flipped: true) { _ in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            let parts = primitives(in: drawRect)
+            cg.setFillColor(CGColor.black)
+            for path in parts.filledParts {
+                cg.addPath(path.cgPath)
+                cg.fillPath()
+            }
+            cg.setStrokeColor(CGColor.black)
+            cg.setLineWidth(parts.beamLineWidth)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.addPath(parts.beam.cgPath)
+            cg.strokePath()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     var body: some View {
         Canvas { ctx, size in
-            let sx = size.width / 15.2
-            let sy = size.height / 18.2
-            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                CGPoint(x: x * sx, y: y * sy)
+            let parts = Self.primitives(in: CGRect(origin: .zero, size: size))
+            for path in parts.filledParts {
+                ctx.fill(path, with: .foreground)
             }
-
-            // Left & right plump noteheads
-            let headR: CGFloat = 3.05
-            ctx.fill(
-                Path(ellipseIn: CGRect(
-                    x: (3.05 - headR) * sx,
-                    y: (15.15 - headR) * sy,
-                    width: headR * 2 * sx,
-                    height: headR * 2 * sy
-                )),
-                with: .foreground
-            )
-            ctx.fill(
-                Path(ellipseIn: CGRect(
-                    x: (12.15 - headR) * sx,
-                    y: (13.15 - headR) * sy,
-                    width: headR * 2 * sx,
-                    height: headR * 2 * sy
-                )),
-                with: .foreground
-            )
-
-            // Left & right stems
-            ctx.fill(
-                Path(roundedRect: CGRect(
-                    x: 4.20 * sx,
-                    y: 3.45 * sy,
-                    width: 1.90 * sx,
-                    height: 11.85 * sy
-                ), cornerRadius: 0.9 * sx),
-                with: .foreground
-            )
-            ctx.fill(
-                Path(roundedRect: CGRect(
-                    x: 13.30 * sx,
-                    y: 1.15 * sy,
-                    width: 1.90 * sx,
-                    height: 12.15 * sy
-                ), cornerRadius: 0.9 * sx),
-                with: .foreground
-            )
-
-            // Slanted top beam drawn independently (no winding-rule hole where beam meets stems)
-            var beam = Path()
-            beam.move(to: p(5.15, 4.00))
-            beam.addLine(to: p(14.25, 1.70))
             ctx.stroke(
-                beam,
+                parts.beam,
                 with: .foreground,
-                style: StrokeStyle(lineWidth: 3.15 * min(sx, sy), lineCap: .round, lineJoin: .round)
+                style: StrokeStyle(lineWidth: parts.beamLineWidth, lineCap: .round, lineJoin: .round)
             )
         }
     }
