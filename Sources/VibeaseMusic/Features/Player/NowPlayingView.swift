@@ -4,6 +4,7 @@ import SwiftUI
 /// that is brushed around it as the song plays; lyrics are set in Songti and
 /// fade like ink the further they are from the current line.
 struct NowPlayingView: View {
+    var isFullScreen: Bool = false
     let onNavigate: (Destination) -> Void
 
     @Environment(PlayerService.self) private var player
@@ -19,6 +20,7 @@ struct NowPlayingView: View {
     @State private var resumeTask: Task<Void, Never>?
     @State private var playPresses = 0
     @State private var appeared = false
+    @State private var showVolumePopover = false
 
     var body: some View {
         ZStack {
@@ -47,7 +49,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.pressable)
             .help("收起")
-            .padding(.top, 40)
+            .padding(.top, isFullScreen ? 20 : 40)
             .padding(.leading, 24)
         }
         .ignoresSafeArea()
@@ -233,80 +235,123 @@ struct NowPlayingView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 16) {
-            if let track = player.currentTrack {
-                LikeButton(trackID: track.id, size: 15, diameter: 40)
-                AddToPlaylistButton(track: track, size: 15, diameter: 40, showsBorder: true)
-            }
-
-            if player.isFMMode {
-                circleButton(icon: "trash", size: 14, help: "不喜欢，换一首") {
-                    player.fmTrash()
+        VStack(spacing: 16) {
+            // Primary transport: Play/Pause centered with dedicated Shuffle & Repeat controls
+            HStack(spacing: 20) {
+                if player.isFMMode {
+                    circleButton(icon: "trash", size: 14, help: "不喜欢，换一首") {
+                        player.fmTrash()
+                    }
+                } else {
+                    circleButton(
+                        icon: "shuffle",
+                        size: 14,
+                        tint: player.shuffleEnabled ? Theme.accent : nil,
+                        help: "随机播放"
+                    ) {
+                        player.toggleShuffle()
+                    }
                 }
-            } else {
-                circleButton(icon: "backward.fill", size: 15, help: "上一首") {
+
+                circleButton(icon: "backward.fill", size: 15, disabled: player.isFMMode, help: "上一首") {
                     player.previous()
                 }
-            }
 
-            Button {
-                playPresses += 1
-                player.togglePlayPause()
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(Theme.ink)
-                        .frame(width: 60, height: 60)
-                        .shadow(color: Theme.shadow.opacity(1.3), radius: 12, y: 6)
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(Theme.onInk)
-                        .offset(x: player.isPlaying ? 0 : 2)
-                        .contentTransition(.symbolEffect(.replace))
+                Button {
+                    playPresses += 1
+                    player.togglePlayPause()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Theme.ink)
+                            .frame(width: 60, height: 60)
+                            .shadow(color: Theme.shadow.opacity(1.3), radius: 12, y: 6)
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(Theme.onInk)
+                            .offset(x: player.isPlaying ? 0 : 2)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .inkBloom(trigger: playPresses, color: Theme.ink, scale: 2.4)
                 }
-                .inkBloom(trigger: playPresses, color: Theme.ink, scale: 2.4)
-            }
-            .buttonStyle(.pressable)
-            .help(player.isPlaying ? "暂停" : "播放")
+                .buttonStyle(.pressable)
+                .help(player.isPlaying ? "暂停" : "播放")
 
-            circleButton(icon: "forward.fill", size: 15, help: "下一首") {
-                player.next()
-            }
+                circleButton(icon: "forward.fill", size: 15, help: "下一首") {
+                    player.next()
+                }
 
-            if player.isFMMode {
-                Image(systemName: "wind")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.accent.opacity(0.8))
-                    .frame(width: 40, height: 40)
-                    .help("私人漫游中")
-            } else {
-                circleButton(
-                    icon: player.shuffleEnabled ? "shuffle" : (player.repeatMode == .one ? "repeat.1" : "repeat"),
-                    size: 14,
-                    tint: player.shuffleEnabled || player.repeatMode != .off ? Theme.accent : nil,
-                    help: "播放模式"
-                ) {
-                    if player.shuffleEnabled {
-                        player.toggleShuffle()
-                    } else {
+                if player.isFMMode {
+                    Image(systemName: "wind")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.accent.opacity(0.8))
+                        .frame(width: 40, height: 40)
+                        .help("私人漫游中")
+                } else {
+                    circleButton(
+                        icon: player.repeatMode == .one ? "repeat.1" : "repeat",
+                        size: 14,
+                        tint: player.repeatMode != .off ? Theme.accent : nil,
+                        help: "循环模式"
+                    ) {
                         player.cycleRepeatMode()
                     }
+                }
+            }
+
+            // Secondary utilities: Like, Add to Playlist, Volume, Desktop Lyrics
+            HStack(spacing: 14) {
+                if let track = player.currentTrack {
+                    LikeButton(trackID: track.id, size: 14, diameter: 36)
+                        .overlay(Circle().strokeBorder(Theme.ink.opacity(0.14), lineWidth: 0.75))
+                    AddToPlaylistButton(track: track, size: 14, diameter: 36, showsBorder: true)
+                }
+
+                circleButton(icon: volumeIcon, size: 14, diameter: 36, help: "音量") {
+                    showVolumePopover.toggle()
+                }
+                .popover(isPresented: $showVolumePopover, arrowEdge: .top) {
+                    VolumeSlider()
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 10)
+                }
+
+                circleButton(
+                    icon: "inset.filled.bottomthird.square",
+                    size: 14,
+                    diameter: 36,
+                    tint: settings.showDesktopLyrics ? Theme.accent : nil,
+                    help: "桌面歌词"
+                ) {
+                    settings.showDesktopLyrics.toggle()
                 }
             }
         }
     }
 
-    private func circleButton(icon: String, size: CGFloat, tint: Color? = nil,
+    private var volumeIcon: String {
+        switch player.volume {
+        case 0: return "speaker.slash"
+        case ..<0.4: return "speaker.wave.1"
+        case ..<0.75: return "speaker.wave.2"
+        default: return "speaker.wave.3"
+        }
+    }
+
+    private func circleButton(icon: String, size: CGFloat, diameter: CGFloat = 40,
+                              tint: Color? = nil, disabled: Bool = false,
                               help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: size, weight: .medium))
                 .foregroundStyle(tint ?? Theme.ink.opacity(0.75))
-                .frame(width: 40, height: 40)
+                .frame(width: diameter, height: diameter)
                 .overlay(Circle().strokeBorder(Theme.ink.opacity(0.14), lineWidth: 0.75))
                 .contentShape(Circle())
         }
         .buttonStyle(.pressable)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
         .help(help)
     }
 

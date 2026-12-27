@@ -8,6 +8,7 @@ private final class ThinOverlayScroller: NSScroller {
 
     private var pointerOnTrack = false
     private var isScrolling = false
+    private var isTrackingKnob = false
     private var trackingArea: NSTrackingArea?
     private var scrollObserver: NSObjectProtocol?
     private var hideWork: DispatchWorkItem?
@@ -68,17 +69,32 @@ private final class ThinOverlayScroller: NSScroller {
         super.mouseExited(with: event)
     }
 
+    override func mouseDown(with event: NSEvent) {
+        isTrackingKnob = true
+        needsDisplay = true
+        defer {
+            isTrackingKnob = false
+            needsDisplay = true
+        }
+        super.mouseDown(with: event)
+    }
+
     override func drawKnob() {
-        guard pointerOnTrack || isScrolling else { return }
+        guard pointerOnTrack || isScrolling || isTrackingKnob else { return }
         let knob = rect(for: .knob)
         guard !knob.isEmpty else { return }
         let vertical = bounds.height > bounds.width
-        let verticalWidth: CGFloat = 7
-        let visibleKnob = vertical
-            ? knob.insetBy(dx: (knob.width - verticalWidth) / 2, dy: 0)
-            : knob.insetBy(dx: 0, dy: knob.height * 0.25)
-        NSColor.labelColor.withAlphaComponent(0.55).setFill()
-        NSBezierPath(roundedRect: visibleKnob, xRadius: 4, yRadius: 4).fill()
+        let verticalWidth: CGFloat = 6.5
+        let visibleKnob: NSRect
+        if vertical {
+            let insetX = max(0, (knob.width - verticalWidth) / 2)
+            visibleKnob = knob.insetBy(dx: insetX, dy: 0)
+        } else {
+            visibleKnob = knob.insetBy(dx: 0, dy: knob.height * 0.25)
+        }
+        let radius = min(visibleKnob.width, visibleKnob.height) / 2
+        NSColor.labelColor.withAlphaComponent(pointerOnTrack || isTrackingKnob ? 0.55 : 0.42).setFill()
+        NSBezierPath(roundedRect: visibleKnob, xRadius: radius, yRadius: radius).fill()
     }
 
     override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
@@ -101,12 +117,25 @@ private struct ThinScrollIndicatorInstaller: NSViewRepresentable {
         view.axis = axis
         if !view.isInstalled {
             view.scheduleInstall()
+        } else {
+            view.enforceOverlayStyle()
         }
     }
 
     final class InstallerView: NSView {
         var axis: ThinScrollAxis = .vertical
         private weak var configuredScrollView: NSScrollView?
+        private var styleObserver: NSObjectProtocol?
+        private var scrollerStyleKVO: NSKeyValueObservation?
+        private var scrollerInstanceKVO: NSKeyValueObservation?
+        private var pendingRetries: [DispatchWorkItem] = []
+
+        deinit {
+            if let styleObserver { NotificationCenter.default.removeObserver(styleObserver) }
+            scrollerStyleKVO?.invalidate()
+            scrollerInstanceKVO?.invalidate()
+            cancelPendingRetries()
+        }
 
         var isInstalled: Bool {
             guard let window, let configuredScrollView, configuredScrollView.window === window else {
@@ -114,57 +143,234 @@ private struct ThinScrollIndicatorInstaller: NSViewRepresentable {
             }
             let scroller = axis == .vertical ? configuredScrollView.verticalScroller
                                              : configuredScrollView.horizontalScroller
-            return scroller is ThinOverlayScroller
+            return scroller is ThinOverlayScroller && configuredScrollView.scrollerStyle == .overlay
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            scheduleInstall()
+            installStyleObserverIfNeeded()
+            if window != nil {
+                install()
+                scheduleInstall()
+            } else {
+                cancelPendingRetries()
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            if window != nil {
+                if !isInstalled {
+                    install()
+                } else {
+                    enforceOverlayStyle()
+                }
+            }
+        }
+
+        private func cancelPendingRetries() {
+            for item in pendingRetries { item.cancel() }
+            pendingRetries.removeAll()
         }
 
         func scheduleInstall() {
-            DispatchQueue.main.async { [weak self] in self?.install() }
-        }
-
-        private func install() {
-            guard let window, let root = window.contentView else { return }
-            if let configuredScrollView, configuredScrollView.window === window,
-               (axis == .vertical ? configuredScrollView.verticalScroller
-                                  : configuredScrollView.horizontalScroller) is ThinOverlayScroller {
-                return
-            }
-            let point = convert(NSPoint(x: bounds.midX, y: bounds.midY), to: nil)
-            let candidates = allScrollViews(in: root).filter { scrollView in
-                let frame = scrollView.convert(scrollView.bounds, to: nil)
-                guard frame.contains(point) else { return false }
-                switch axis {
-                case .vertical: return scrollView.hasVerticalScroller || scrollView.verticalScroller != nil
-                case .horizontal: return scrollView.hasHorizontalScroller || scrollView.horizontalScroller != nil
+            cancelPendingRetries()
+            // HostingScrollView is sometimes inserted into the AppKit tree a tick
+            // after its `.background(...)` installer view; retry briefly until bound.
+            for delay in [0.0, 0.05, 0.2] {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, self.window != nil else { return }
+                    if !self.isInstalled {
+                        self.install()
+                    } else {
+                        self.enforceOverlayStyle()
+                    }
+                }
+                pendingRetries.append(work)
+                if delay == 0 {
+                    DispatchQueue.main.async(execute: work)
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
                 }
             }
-            guard let scrollView = candidates.min(by: {
-                $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height
-            }) else { return }
-            if configuredScrollView === scrollView,
-               (axis == .vertical ? scrollView.verticalScroller : scrollView.horizontalScroller) is ThinOverlayScroller {
-                return
+        }
+
+        func enforceOverlayStyle() {
+            guard let scrollView = configuredScrollView, scrollView.window != nil else { return }
+            if scrollView.scrollerStyle != .overlay {
+                scrollView.scrollerStyle = .overlay
             }
-            // Overlay scrollers fade out automatically, then appear on scrolling
-            // or when the pointer reaches their narrow edge region.
+            let scroller = axis == .vertical ? scrollView.verticalScroller
+                                             : scrollView.horizontalScroller
+            if !(scroller is ThinOverlayScroller) {
+                attachThinScroller(to: scrollView)
+            } else if scroller?.scrollerStyle != .overlay {
+                scroller?.scrollerStyle = .overlay
+            }
+        }
+
+        private func installStyleObserverIfNeeded() {
+            guard styleObserver == nil else { return }
+            styleObserver = NotificationCenter.default.addObserver(
+                forName: NSScroller.preferredScrollerStyleDidChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                // Dispatch async so this runs *after* AppKit's own
+                // +[NSScrollerImpPair _updateAllScrollerImpPairsForNewRecommendedScrollerStyle:].
+                DispatchQueue.main.async { [weak self] in
+                    self?.enforceOverlayStyle()
+                }
+            }
+        }
+
+        private func observeScrollView(_ scrollView: NSScrollView) {
+            scrollerStyleKVO?.invalidate()
+            scrollerInstanceKVO?.invalidate()
+
+            // Catch AppKit flipping scrollerStyle back to .legacy when a mouse is detected
+            // after launch or during HID/system preference updates.
+            scrollerStyleKVO = scrollView.observe(\.scrollerStyle, options: []) { [weak self] sv, _ in
+                guard sv.scrollerStyle != .overlay else { return }
+                DispatchQueue.main.async { [weak self, weak sv] in
+                    guard let self, let sv, self.configuredScrollView === sv else { return }
+                    self.enforceOverlayStyle()
+                }
+            }
+
+            switch axis {
+            case .vertical:
+                scrollerInstanceKVO = scrollView.observe(\.verticalScroller, options: []) { [weak self] sv, _ in
+                    guard !(sv.verticalScroller is ThinOverlayScroller) else { return }
+                    DispatchQueue.main.async { [weak self, weak sv] in
+                        guard let self, let sv, self.configuredScrollView === sv else { return }
+                        self.enforceOverlayStyle()
+                    }
+                }
+            case .horizontal:
+                scrollerInstanceKVO = scrollView.observe(\.horizontalScroller, options: []) { [weak self] sv, _ in
+                    guard !(sv.horizontalScroller is ThinOverlayScroller) else { return }
+                    DispatchQueue.main.async { [weak self, weak sv] in
+                        guard let self, let sv, self.configuredScrollView === sv else { return }
+                        self.enforceOverlayStyle()
+                    }
+                }
+            }
+        }
+
+        private func frameMatches(_ scrollViewFrame: NSRect, _ targetFrame: NSRect) -> Bool {
+            let tolerance: CGFloat = 6
+            return abs(scrollViewFrame.minX - targetFrame.minX) <= tolerance
+                && abs(scrollViewFrame.minY - targetFrame.minY) <= tolerance
+                && abs(scrollViewFrame.width - targetFrame.width) <= tolerance
+                && abs(scrollViewFrame.height - targetFrame.height) <= tolerance
+        }
+
+        private func frameDiff(_ lhs: NSRect, _ rhs: NSRect) -> CGFloat {
+            abs(lhs.minX - rhs.minX) + abs(lhs.minY - rhs.minY)
+                + abs(lhs.width - rhs.width) + abs(lhs.height - rhs.height)
+        }
+
+        private func supportsAxis(_ scrollView: NSScrollView) -> Bool {
+            switch axis {
+            case .vertical: return scrollView.hasVerticalScroller || scrollView.verticalScroller != nil
+            case .horizontal: return scrollView.hasHorizontalScroller || scrollView.horizontalScroller != nil
+            }
+        }
+
+        private func findTargetScrollView() -> NSScrollView? {
+            if let enclosing = enclosingScrollView {
+                return enclosing
+            }
+            guard let window, let root = window.contentView else { return nil }
+            let selfFrame = convert(bounds, to: nil)
+            // Never guess a target before this installer view has been laid out;
+            // otherwise a zero-rect probe can latch onto a full-bleed background ScrollView.
+            guard selfFrame.width >= 1, selfFrame.height >= 1 else { return nil }
+
+            // Fast path: SwiftUI places `.background(...)` immediately before the
+            // ScrollView's PlatformContainer in the same parent view.
+            if let host = superview, let container = host.superview,
+               let hostIdx = container.subviews.firstIndex(of: host) {
+                let nextIdx = hostIdx + 1
+                if nextIdx < container.subviews.count {
+                    let siblingMatches = allScrollViews(in: container.subviews[nextIdx]).filter { sv in
+                        let frame = sv.convert(sv.bounds, to: nil)
+                        return !frame.isEmpty && supportsAxis(sv) && frameMatches(frame, selfFrame)
+                    }
+                    if let best = siblingMatches.min(by: {
+                        frameDiff($0.convert($0.bounds, to: nil), selfFrame)
+                            < frameDiff($1.convert($1.bounds, to: nil), selfFrame)
+                    }) {
+                        return best
+                    }
+                }
+            }
+
+            // Walk upward from nearest enclosing container so nested/masked ScrollViews
+            // match locally and never steal an unrelated background ScrollView.
+            var cursor = superview?.superview
+            while let ancestor = cursor {
+                let matches = allScrollViews(in: ancestor).filter { sv in
+                    let frame = sv.convert(sv.bounds, to: nil)
+                    return !frame.isEmpty && supportsAxis(sv) && frameMatches(frame, selfFrame)
+                }
+                if let best = matches.min(by: {
+                    frameDiff($0.convert($0.bounds, to: nil), selfFrame)
+                        < frameDiff($1.convert($1.bounds, to: nil), selfFrame)
+                }) {
+                    return best
+                }
+                if ancestor === root { break }
+                cursor = ancestor.superview
+            }
+            return nil
+        }
+
+        private func attachThinScroller(to scrollView: NSScrollView) {
             scrollView.scrollerStyle = .overlay
             switch axis {
             case .vertical:
-                let scroller = ThinOverlayScroller()
-                scrollView.verticalScroller = scroller
-                scrollView.hasVerticalScroller = true
-                scroller.observeScrolling(in: scrollView)
+                if !(scrollView.verticalScroller is ThinOverlayScroller) {
+                    let scroller = ThinOverlayScroller()
+                    scroller.scrollerStyle = .overlay
+                    scrollView.verticalScroller = scroller
+                    scrollView.hasVerticalScroller = true
+                    scroller.observeScrolling(in: scrollView)
+                } else {
+                    scrollView.verticalScroller?.scrollerStyle = .overlay
+                }
             case .horizontal:
-                let scroller = ThinOverlayScroller()
-                scrollView.horizontalScroller = scroller
-                scrollView.hasHorizontalScroller = true
-                scroller.observeScrolling(in: scrollView)
+                if !(scrollView.horizontalScroller is ThinOverlayScroller) {
+                    let scroller = ThinOverlayScroller()
+                    scroller.scrollerStyle = .overlay
+                    scrollView.horizontalScroller = scroller
+                    scrollView.hasHorizontalScroller = true
+                    scroller.observeScrolling(in: scrollView)
+                } else {
+                    scrollView.horizontalScroller?.scrollerStyle = .overlay
+                }
             }
-            configuredScrollView = scrollView
+        }
+
+        private func install() {
+            guard let window else { return }
+            if let configuredScrollView, configuredScrollView.window === window {
+                enforceOverlayStyle()
+                if isInstalled {
+                    cancelPendingRetries()
+                    return
+                }
+            }
+            guard let scrollView = findTargetScrollView() else { return }
+            // Always force overlay style so legacy scrollbar gutters never shift row layout
+            // (e.g. when a mouse is attached or after collapsing/expanding the sidebar).
+            attachThinScroller(to: scrollView)
+            if configuredScrollView !== scrollView {
+                configuredScrollView = scrollView
+                observeScrollView(scrollView)
+            }
+            cancelPendingRetries()
         }
 
         private func allScrollViews(in view: NSView) -> [NSScrollView] {
@@ -178,6 +384,6 @@ private struct ThinScrollIndicatorInstaller: NSViewRepresentable {
 
 extension View {
     func thinAutoScrollIndicators(_ axis: ThinScrollAxis) -> some View {
-        background(ThinScrollIndicatorInstaller(axis: axis).frame(width: 0, height: 0))
+        background(ThinScrollIndicatorInstaller(axis: axis).ignoresSafeArea())
     }
 }

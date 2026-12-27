@@ -284,6 +284,8 @@ struct HomeView: View {
                                 subtitle: "解锁每日推荐、私人漫游与心动模式")
                 }
                 .buttonStyle(.plain)
+                .frame(maxWidth: 460)
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, Theme.Layout.contentInset)

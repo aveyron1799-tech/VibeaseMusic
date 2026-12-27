@@ -228,6 +228,7 @@
 "深浅色" = "Light / Dark";
 "显示边栏" = "Show Sidebar";
 "隐藏边栏" = "Hide Sidebar";
+"返回" = "Back";
 "跟随系统" = "System";
 "浅色" = "Light";
 "深色" = "Dark";
@@ -242,6 +243,7 @@
 "账号" = "Account";
 "当前账号" = "Signed in as";
 "未登录" = "Not signed in";
+"在主窗口侧边栏底部扫码登录" = "Sign in via QR code at the bottom of the sidebar";
 "关于" = "About";
 "网易云音乐第三方客户端 · 数据来自网易云音乐" = "Third-party NetEase Cloud Music client · Data from NetEase Cloud Music";
 "计算中…" = "Calculating…";
@@ -276,3 +278,48 @@
 /* Durations */
 "%lld 小时 %lld 分钟" = "%lld hr %lld min";
 "%lld 分钟" = "%lld min";
+
+/* Additional UI strings */
+"显示主窗口" = "Show Main Window";
+"打开主界面" = "Open Main Window";
+"退出 VibeaseMusic" = "Quit VibeaseMusic";
+"静音" = "Mute";
+"取消静音" = "Unmute";
+"增大音量" = "Increase Volume";
+"播放模式" = "Playback Mode";
+"上一页" = "Previous Page";
+"下一页" = "Next Page";
+"标题" = "Title";
+"时长" = "Time";
+"今日" = "Today";
+"加载中" = "Loading";
+"更多选项" = "More Options";
+"搜索分类" = "Search Category";
+"筛选" = "Filter";
+"简介" = "About";
+"最新发行" = "Latest Release";
+"歌曲排行" = "Top Songs";
+"查看全部" = "See All";
+"全部专辑" = "All Albums";
+"加载更多专辑" = "Load More Albums";
+"暂无此类专辑" = "No Albums in This Category";
+"没有找到符合筛选条件的专辑作品" = "No releases match the selected filter";
+"%@ 的专辑" = "%@’s Albums";
+"%lld 首歌曲" = "%lld songs";
+"本次漫游已播放" = "Played in This FM Session";
+"搜索“%@”" = "Search “%@”";
+"查看全部结果" = "View all results";
+"歌曲 · %@" = "Song · %@";
+"专辑 · %@" = "Album · %@";
+"打开专辑：%@" = "Open Album: %@";
+"打开歌手：%@" = "Open Artist: %@";
+"请在手机上确认" = "Confirm on your phone";
+"节气 · %@" = "Solar Term · %@";
+"依你的口味，每日一笺" = "A daily letter picked for your taste";
+"红心所系，相似而来" = "Songs echoing the ones you love";
+"一曲终了，余音未尽" = "When the note fades, its echo stays";
+"静候一曲" = "Ready when you are";
+"依你的口味而选 · 每天 6:00 更新" = "Picked for your taste · Refreshes daily at 6:00";
+"纯音乐，请静心聆听" = "Instrumental — sit back and listen";
+"此曲无词，留白亦是诗" = "No lyrics — silence has its own poetry";
+"这首歌曲没有可用歌词" = "No lyrics available for this track";

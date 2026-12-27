@@ -68,7 +68,6 @@ struct RecentsView: View {
                     }
                     .buttonStyle(.ink)
                     .disabled(records.isEmpty)
-                    .opacity(records.isEmpty ? 0.45 : 1)
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
                 .padding(.top, 14)
@@ -159,7 +158,6 @@ struct CloudView: View {
                     }
                     .buttonStyle(.ink)
                     .disabled(items.isEmpty)
-                    .opacity(items.isEmpty ? 0.45 : 1)
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
                 .padding(.top, 14)

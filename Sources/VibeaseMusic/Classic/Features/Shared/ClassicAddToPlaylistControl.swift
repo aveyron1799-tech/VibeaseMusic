@@ -7,6 +7,7 @@ struct ClassicAddToPlaylistButton: View {
     let track: Track
     var size: CGFloat = 13
     var isCircular: Bool = false
+    var diameter: CGFloat = 40
 
     @State private var showPopover = false
 
@@ -19,7 +20,7 @@ struct ClassicAddToPlaylistButton: View {
                     Image(systemName: "text.badge.plus")
                         .font(.system(size: size, weight: .medium))
                         .foregroundStyle(showPopover ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.white.opacity(0.85)))
-                        .frame(width: 40, height: 40)
+                        .frame(width: diameter, height: diameter)
                         .background(.white.opacity(0.1), in: Circle())
                         .contentShape(Circle())
                 }

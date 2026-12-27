@@ -37,7 +37,7 @@ struct MenuBarStatusLabel: View {
                         .fill(Color.black.opacity(0.90))
                         .overlay(
                             Capsule()
-                                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
+                                .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.6)
                         )
                 }
                 .transition(.scale(scale: 0.86).combined(with: .opacity))
@@ -61,12 +61,12 @@ struct MenuBarStatusLabel: View {
             return
         }
         let key = url.absoluteString
-        if let cached = MenuBarDiffusedPalette.cached(for: key) {
+        if let cached = ArtworkDiffusedPalette.cached(for: key) {
             waveformColor = cached.glowHighlight
             return
         }
         if let image = await ImageCache.shared.image(for: url) {
-            let palette = await MenuBarDiffusedPalette.extractAsync(from: image, cacheKey: key)
+            let palette = await ArtworkDiffusedPalette.extractAsync(from: image, cacheKey: key)
             guard !Task.isCancelled else { return }
             waveformColor = palette.glowHighlight
         } else {
@@ -192,7 +192,7 @@ struct MenuBarPlayerView: View {
 
     @State private var isHoveringCover = false
     @State private var volumeBeforeMute: Float = 0.8
-    @State private var diffusedPalette: MenuBarDiffusedPalette = .fallback
+    @State private var diffusedPalette: ArtworkDiffusedPalette = .fallback
 
     private let panelWidth: CGFloat = 280
     private let outerInset: CGFloat = 18
@@ -222,7 +222,7 @@ struct MenuBarPlayerView: View {
         }
         .animation(.easeInOut(duration: 0.35), value: settings.menuBarDiffusedGradient)
         .frame(width: panelWidth)
-        .overlay(dualSpecularEdgeLights)
+        .overlay(DualSpecularRim(cornerRadius: cardRadius, tone: .crystal))
         .task(id: "\(player.currentTrack?.album.picUrl ?? "")-\(settings.menuBarDiffusedGradient)") {
             guard settings.menuBarDiffusedGradient else { return }
             await loadDiffusedPalette()
@@ -237,60 +237,19 @@ struct MenuBarPlayerView: View {
             return
         }
         let cacheKey = url.absoluteString
-        if let cached = MenuBarDiffusedPalette.cached(for: cacheKey) {
+        if let cached = ArtworkDiffusedPalette.cached(for: cacheKey) {
             withAnimation(.easeInOut(duration: 0.55)) {
                 diffusedPalette = cached
             }
             return
         }
         if let image = await ImageCache.shared.image(for: url) {
-            let extracted = await MenuBarDiffusedPalette.extractAsync(from: image, cacheKey: cacheKey)
+            let extracted = await ArtworkDiffusedPalette.extractAsync(from: image, cacheKey: cacheKey)
             guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration: 0.65)) {
                 diffusedPalette = extracted
             }
         }
-    }
-
-    // MARK: - Dual-Layer Specular Edge Lights (Volumetric Crystal Rim)
-
-    private var dualSpecularEdgeLights: some View {
-        ZStack {
-            // Outer primary specular edge (top-left & bottom-right catch light)
-            RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .white.opacity(0.72), location: 0.0),
-                            .init(color: .white.opacity(0.18), location: 0.30),
-                            .init(color: Color(red: 0.78, green: 0.90, blue: 1.0).opacity(0.16), location: 0.52),
-                            .init(color: Color(red: 1.0, green: 0.82, blue: 0.96).opacity(0.22), location: 0.76),
-                            .init(color: .white.opacity(0.55), location: 1.0),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.95
-                )
-
-            // Secondary inset inner light (adds tangible optical glass thickness)
-            RoundedRectangle(cornerRadius: cardRadius - 1.5, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .white.opacity(0.26), location: 0.0),
-                            .init(color: .clear, location: 0.42),
-                            .init(color: .clear, location: 0.64),
-                            .init(color: .white.opacity(0.18), location: 1.0),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.8
-                )
-                .padding(1.5)
-        }
-        .allowsHitTesting(false)
     }
 
     // MARK: - Main Now Playing Card
@@ -369,17 +328,21 @@ struct MenuBarPlayerView: View {
     private func trackIdentityRow(track: Track) -> some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2.5) {
-                Text(track.name)
-                    .font(.system(size: 16.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.96))
-                    .shadow(color: .black.opacity(0.26), radius: 4, y: 1)
-                    .lineLimit(1)
+                ClassicMarqueeText(
+                    text: track.name,
+                    font: .system(size: 16.5, weight: .semibold)
+                )
+                .foregroundStyle(.white.opacity(0.96))
+                .shadow(color: .black.opacity(0.28), radius: 4, y: 1)
+                .frame(height: 21)
+                .help(track.name)
 
                 Text(track.artistNames)
                     .font(.system(size: 12.5, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.76))
-                    .shadow(color: .black.opacity(0.22), radius: 3, y: 0.5)
+                    .foregroundStyle(.white.opacity(0.80))
+                    .shadow(color: .black.opacity(0.24), radius: 3, y: 0.5)
                     .lineLimit(1)
+                    .help(track.artistNames)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -693,15 +656,6 @@ private struct MenuBarGlassHeartButton: View {
     }
 }
 
-private struct GlassPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.88 : 1.0)
-            .opacity(configuration.isPressed ? 0.72 : 1.0)
-            .animation(.spring(response: 0.20, dampingFraction: 0.76), value: configuration.isPressed)
-    }
-}
-
 // MARK: - Plump Reference-Grade Scrubber (5.5pt Track + 12.5pt Glowing White Dot)
 
 private struct MenuBarPlumpScrubber: View {
@@ -835,7 +789,7 @@ private struct MenuBarPlumpVolumeBar: View {
                     .contentShape(Circle())
             }
             .buttonStyle(GlassPressStyle())
-            .help("音量")
+            .help(player.volume <= 0.001 ? "取消静音" : "静音")
 
             GeometryReader { geo in
                 let width = geo.size.width
@@ -899,246 +853,7 @@ private struct MenuBarPlumpVolumeBar: View {
                     .contentShape(Circle())
             }
             .buttonStyle(GlassPressStyle())
-            .help("音量")
+            .help("增大音量")
         }
-    }
-}
-
-
-// MARK: - Album-Driven Diffused Mesh Gradient (弥散渐变)
-
-private struct DiffusedGlassGradientBackdrop: View {
-    let palette: MenuBarDiffusedPalette
-    let cornerRadius: CGFloat
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-
-        ZStack {
-            // Smooth GPU-interpolated 3×3 Coons-patch diffused gradient
-            MeshGradient(
-                width: 3,
-                height: 3,
-                points: [
-                    [0.0, 0.0], [0.52, 0.0], [1.0, 0.0],
-                    [0.0, 0.48], [0.44, 0.54], [1.0, 0.46],
-                    [0.0, 1.0], [0.56, 1.0], [1.0, 1.0],
-                ],
-                colors: [
-                    palette.topLeft, palette.topMid, palette.topRight,
-                    palette.midLeft, palette.center, palette.midRight,
-                    palette.bottomLeft, palette.bottomMid, palette.bottomRight,
-                ],
-                smoothsColors: true
-            )
-            .opacity(colorScheme == .dark ? 0.56 : 0.48)
-
-            // Soft upper-left diffused light orb
-            RadialGradient(
-                colors: [
-                    palette.glowHighlight.opacity(colorScheme == .dark ? 0.30 : 0.34),
-                    .clear,
-                ],
-                center: UnitPoint(x: 0.16, y: 0.14),
-                startRadius: 8,
-                endRadius: 210
-            )
-            .blendMode(.plusLighter)
-
-            // Soft lower-right jewel diffusion pool behind controls
-            RadialGradient(
-                colors: [
-                    palette.glowAccent.opacity(colorScheme == .dark ? 0.36 : 0.30),
-                    .clear,
-                ],
-                center: UnitPoint(x: 0.84, y: 0.86),
-                startRadius: 12,
-                endRadius: 220
-            )
-        }
-        .clipShape(shape)
-    }
-}
-
-private struct MenuBarDiffusedPalette: Equatable, Sendable {
-    var topLeft: Color
-    var topMid: Color
-    var topRight: Color
-    var midLeft: Color
-    var center: Color
-    var midRight: Color
-    var bottomLeft: Color
-    var bottomMid: Color
-    var bottomRight: Color
-    var glowHighlight: Color
-    var glowAccent: Color
-
-    /// Default dreamy pearl-sapphire diffused aurora (also used for empty state & achromatic covers).
-    static let fallback = MenuBarDiffusedPalette(
-        topLeft: Color(hue: 0.56, saturation: 0.46, brightness: 0.72),
-        topMid: Color(hue: 0.62, saturation: 0.38, brightness: 0.62),
-        topRight: Color(hue: 0.72, saturation: 0.42, brightness: 0.64),
-        midLeft: Color(hue: 0.58, saturation: 0.54, brightness: 0.56),
-        center: Color(hue: 0.64, saturation: 0.52, brightness: 0.48),
-        midRight: Color(hue: 0.74, saturation: 0.48, brightness: 0.50),
-        bottomLeft: Color(hue: 0.61, saturation: 0.62, brightness: 0.44),
-        bottomMid: Color(hue: 0.66, saturation: 0.56, brightness: 0.38),
-        bottomRight: Color(hue: 0.76, saturation: 0.52, brightness: 0.42),
-        glowHighlight: Color(hue: 0.54, saturation: 0.35, brightness: 0.90),
-        glowAccent: Color(hue: 0.68, saturation: 0.58, brightness: 0.64)
-    )
-
-    private static let lock = NSLock()
-    private nonisolated(unsafe) static var cache: [String: MenuBarDiffusedPalette] = [:]
-
-    static func cached(for key: String) -> MenuBarDiffusedPalette? {
-        lock.lock()
-        defer { lock.unlock() }
-        return cache[key]
-    }
-
-    private static func store(_ palette: MenuBarDiffusedPalette, for key: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        if cache.count > 120 { cache.removeAll() }
-        cache[key] = palette
-    }
-
-    @MainActor
-    static func extractAsync(from image: NSImage, cacheKey: String) async -> MenuBarDiffusedPalette {
-        if let hit = cached(for: cacheKey) { return hit }
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return .fallback
-        }
-        let result = await Task.detached(priority: .utility) {
-            compute(from: cg)
-        }.value
-        store(result, for: cacheKey)
-        return result
-    }
-
-    private struct HSB {
-        var h: Double
-        var s: Double
-        var b: Double
-    }
-
-    private static func compute(from cgImage: CGImage) -> MenuBarDiffusedPalette {
-        let size = 16
-        let bytesPerRow = size * 4
-        var buffer = [UInt8](repeating: 0, count: size * bytesPerRow)
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let ctx = CGContext(
-                  data: &buffer,
-                  width: size,
-                  height: size,
-                  bitsPerComponent: 8,
-                  bytesPerRow: bytesPerRow,
-                  space: space,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else {
-            return .fallback
-        }
-        ctx.interpolationQuality = .low
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
-
-        func sampleRegion(xRange: Range<Int>, yRange: Range<Int>) -> HSB {
-            var sinSum = 0.0, cosSum = 0.0, satSum = 0.0, brightSum = 0.0, weightSum = 0.0
-            for y in yRange {
-                for x in xRange {
-                    let i = (y * size + x) * 4
-                    let a = Double(buffer[i + 3]) / 255.0
-                    let invA = a > 0.001 ? 1.0 / a : 0
-                    let r = min(max(Double(buffer[i]) / 255.0 * invA, 0), 1)
-                    let g = min(max(Double(buffer[i + 1]) / 255.0 * invA, 0), 1)
-                    let b = min(max(Double(buffer[i + 2]) / 255.0 * invA, 0), 1)
-
-                    let maxC = max(r, max(g, b))
-                    let minC = min(r, min(g, b))
-                    let delta = maxC - minC
-
-                    var hue = 0.0
-                    if delta > 0.0001 {
-                        if maxC == r {
-                            hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6)
-                        } else if maxC == g {
-                            hue = (b - r) / delta + 2
-                        } else {
-                            hue = (r - g) / delta + 4
-                        }
-                        hue /= 6
-                        if hue < 0 { hue += 1 }
-                    }
-                    let sat = maxC > 0.0001 ? delta / maxC : 0
-                    let bright = maxC
-                    // Favor rich mid-bright chromatic tones over flat black/white borders
-                    let weight = max(sat * sat * (1.0 - abs(bright - 0.52)), 0.008)
-                    let angle = hue * 2.0 * .pi
-                    sinSum += sin(angle) * weight
-                    cosSum += cos(angle) * weight
-                    satSum += sat * weight
-                    brightSum += bright * weight
-                    weightSum += weight
-                }
-            }
-            guard weightSum > 0 else { return HSB(h: 0.60, s: 0.40, b: 0.55) }
-            var h = atan2(sinSum, cosSum) / (2.0 * .pi)
-            if h < 0 { h += 1 }
-            return HSB(h: h, s: satSum / weightSum, b: brightSum / weightSum)
-        }
-
-        let half = size / 2
-        let qTL = sampleRegion(xRange: 0..<half, yRange: 0..<half)
-        let qTR = sampleRegion(xRange: half..<size, yRange: 0..<half)
-        let qBL = sampleRegion(xRange: 0..<half, yRange: half..<size)
-        let qBR = sampleRegion(xRange: half..<size, yRange: half..<size)
-        let whole = sampleRegion(xRange: 0..<size, yRange: 0..<size)
-
-        // If the cover is essentially monochrome/B&W, fall back to the luminous pearl-sapphire aurora.
-        if whole.s < 0.11 {
-            return .fallback
-        }
-
-        func tuned(_ q: HSB, hueShift: Double = 0, minB: Double, maxB: Double, satBoost: Double = 1.38) -> Color {
-            let baseH = q.s > 0.12 ? q.h : whole.h
-            var h = (baseH + hueShift).truncatingRemainder(dividingBy: 1.0)
-            if h < 0 { h += 1 }
-            let s = min(max(max(q.s, whole.s * 0.72) * satBoost, 0.34), 0.76)
-            let b = min(max(q.b * 0.92 + 0.16, minB), maxB)
-            return Color(hue: h, saturation: s, brightness: b)
-        }
-
-        // Introduce subtle analogous hue drift across the 3×3 mesh so even single-color covers
-        // diffuse into a rich multi-tone ambient gradient instead of a flat tint.
-        let topLeft = tuned(qTL, hueShift: -0.04, minB: 0.56, maxB: 0.76)
-        let topMid = tuned(whole, hueShift: 0.0, minB: 0.52, maxB: 0.70)
-        let topRight = tuned(qTR, hueShift: 0.05, minB: 0.54, maxB: 0.74)
-
-        let midLeft = tuned(qTL, hueShift: -0.02, minB: 0.44, maxB: 0.62)
-        let center = tuned(whole, hueShift: 0.03, minB: 0.40, maxB: 0.58)
-        let midRight = tuned(qTR, hueShift: 0.07, minB: 0.42, maxB: 0.60)
-
-        let bottomLeft = tuned(qBL, hueShift: -0.05, minB: 0.34, maxB: 0.50, satBoost: 1.48)
-        let bottomMid = tuned(whole, hueShift: 0.02, minB: 0.30, maxB: 0.46, satBoost: 1.45)
-        let bottomRight = tuned(qBR, hueShift: 0.08, minB: 0.34, maxB: 0.52, satBoost: 1.50)
-
-        let glowHighlight = tuned(qTL, hueShift: -0.03, minB: 0.76, maxB: 0.90, satBoost: 1.15)
-        let glowAccent = tuned(qBR, hueShift: 0.09, minB: 0.52, maxB: 0.72, satBoost: 1.55)
-
-        return MenuBarDiffusedPalette(
-            topLeft: topLeft,
-            topMid: topMid,
-            topRight: topRight,
-            midLeft: midLeft,
-            center: center,
-            midRight: midRight,
-            bottomLeft: bottomLeft,
-            bottomMid: bottomMid,
-            bottomRight: bottomRight,
-            glowHighlight: glowHighlight,
-            glowAccent: glowAccent
-        )
     }
 }

@@ -285,7 +285,11 @@ struct MarqueeText: View {
                 .mask(edgeFadeMask(scrolling: offset < 0))
             }
             .onAppear { containerWidth = geo.size.width }
-            .onChange(of: geo.size.width) { _, newValue in containerWidth = newValue }
+            .onChange(of: geo.size.width) { _, newValue in
+                if abs(containerWidth - newValue) >= 1 {
+                    containerWidth = newValue
+                }
+            }
         }
         .onChange(of: text) { startDate = Date() }
         .onChange(of: needsMarquee) { startDate = Date() }

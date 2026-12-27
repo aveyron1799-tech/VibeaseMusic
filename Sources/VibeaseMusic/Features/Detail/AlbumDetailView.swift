@@ -160,6 +160,7 @@ struct AlbumDetailView: View {
                                 .padding(18)
                                 .frame(width: 380, alignment: .leading)
                         }
+                        .hoverScrollIndicators()
                         .frame(maxHeight: 400)
                     }
                 }

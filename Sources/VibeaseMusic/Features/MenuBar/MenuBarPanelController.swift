@@ -171,15 +171,16 @@ final class MenuBarPanelController: NSObject {
         if #available(macOS 26.0, *), let glass = glassEffectView as? NSGlassEffectView {
             glass.style = .clear
             if SettingsManager.shared.menuBarDiffusedGradient {
-                // Lighter clear tint so the diffused gradient + live background refraction breathe together.
+                // Balanced neutral clear tint so diffused gradient + refraction stay vibrant
+                // while keeping pure-white controls legible over bright white windows.
                 glass.tintColor = isDark
-                    ? NSColor(srgbRed: 0.05, green: 0.06, blue: 0.09, alpha: 0.22)
-                    : NSColor(srgbRed: 0.07, green: 0.09, blue: 0.13, alpha: 0.14)
+                    ? NSColor(white: 0.06, alpha: 0.26)
+                    : NSColor(white: 0.08, alpha: 0.22)
             } else {
-                // Smoked-crystal clear tint keeps pure-white controls crisp over white pages without the diffused layer.
+                // Smoked-crystal clear tint keeps pure-white typography crisp even directly over white pages.
                 glass.tintColor = isDark
-                    ? NSColor(srgbRed: 0.05, green: 0.06, blue: 0.09, alpha: 0.30)
-                    : NSColor(srgbRed: 0.08, green: 0.10, blue: 0.14, alpha: 0.22)
+                    ? NSColor(white: 0.06, alpha: 0.34)
+                    : NSColor(white: 0.08, alpha: 0.34)
             }
         }
     }

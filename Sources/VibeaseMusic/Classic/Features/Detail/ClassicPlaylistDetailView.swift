@@ -120,6 +120,7 @@ struct ClassicPlaylistDetailView: View {
                                 .padding(16)
                                 .frame(width: 380, alignment: .leading)
                         }
+                        .classicHoverScrollIndicators()
                         .frame(maxHeight: 400)
                     }
                 }

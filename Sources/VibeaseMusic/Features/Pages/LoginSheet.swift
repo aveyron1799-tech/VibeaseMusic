@@ -124,7 +124,9 @@ struct LoginSheet: View {
                         Text("已扫码")
                             .font(.serif(14, .bold))
                             .foregroundStyle(Theme.ink)
-                        Text("\(nickname)，请在手机上确认")
+                        Text(nickname.isEmpty
+                             ? String(localized: "请在手机上确认")
+                             : String(localized: "\(nickname)，请在手机上确认"))
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.ink.opacity(0.55))
                     default:

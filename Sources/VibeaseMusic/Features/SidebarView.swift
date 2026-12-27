@@ -23,58 +23,77 @@ struct SidebarView: View, Equatable {
         // A plain scroll view rather than `List`: a sidebar List is an
         // NSTableView with one hosting view per row, and re-syncing all of them
         // made every sidebar show/hide hitch for ~100ms.
-        ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 2) {
-                SidebarBrand()
-                    .padding(.leading, 4)
-                    .padding(.bottom, 10)
-                row(.home, title: "推荐", icon: "house")
-                row(.explore, title: "精选", icon: "square.grid.2x2")
-                row(.fm, title: "漫游", icon: "wind")
+        VStack(spacing: 0) {
+            // Keep scrolled rows cleanly below traffic lights and toolbar toggle button.
+            Color.clear
+                .frame(height: 40)
 
-                if account.hasAuthCookie {
-                    SidebarSectionHeader("我的")
-                    row(.likedSongs, title: "我喜欢的音乐", icon: "heart")
-                    row(.daily, title: "每日推荐", icon: "calendar")
-                    row(.recents, title: "最近播放", icon: "clock")
-                    row(.collections, title: "我的收藏", icon: "star")
-                    row(.cloud, title: "音乐云盘", icon: "icloud")
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 2) {
+                    SidebarBrand()
+                        .padding(.leading, 4)
+                        .padding(.bottom, 10)
+                    row(.home, title: "推荐", icon: "house")
+                    row(.explore, title: "精选", icon: "square.grid.2x2")
+                    row(.fm, title: "漫游", icon: "wind")
 
-                    SidebarSectionHeader("创建的歌单") {
-                        Button {
-                            showNewPlaylist = true
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .semibold))
-                                .frame(width: 16, height: 16)
-                                .contentShape(Rectangle())
+                    if account.hasAuthCookie {
+                        SidebarSectionHeader("我的")
+                        row(.likedSongs, title: "我喜欢的音乐", icon: "heart")
+                        row(.daily, title: "每日推荐", icon: "calendar")
+                        row(.recents, title: "最近播放", icon: "clock")
+                        row(.collections, title: "我的收藏", icon: "star")
+                        row(.cloud, title: "音乐云盘", icon: "icloud")
+
+                        SidebarSectionHeader("创建的歌单") {
+                            Button {
+                                showNewPlaylist = true
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .frame(width: 16, height: 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .help("新建歌单")
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .help("新建歌单")
-                    }
-                    ForEach(account.createdPlaylists) { playlist in
-                        playlistRow(playlist)
-                    }
-
-                    if !account.subscribedPlaylists.isEmpty {
-                        SidebarSectionHeader("收藏的歌单")
-                        ForEach(account.subscribedPlaylists) { playlist in
+                        ForEach(account.createdPlaylists) { playlist in
                             playlistRow(playlist)
+                        }
+
+                        if !account.subscribedPlaylists.isEmpty {
+                            SidebarSectionHeader("收藏的歌单")
+                            ForEach(account.subscribedPlaylists) { playlist in
+                                playlistRow(playlist)
+                            }
                         }
                     }
                 }
+                .padding(.leading, 10)
+                .padding(.trailing, 4)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
             }
-            .padding(.leading, 10)
-            .padding(.trailing, 4)
-            .padding(.top, 4)
-            .padding(.bottom, 12)
+            .scrollContentBackground(.hidden)
+            .thinAutoScrollIndicators(.vertical)
+            .mask(
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 10)
+                    Color.black
+                }
+            )
         }
-        .scrollContentBackground(.hidden)
         .background { PaperBackground(tone: .sidebar).ignoresSafeArea() }
-        .thinAutoScrollIndicators(.vertical)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             accountFooter
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(width: 0.75)
+                .ignoresSafeArea()
         }
         .task(id: account.profile?.avatarUrl) {
             if let url = account.profile?.avatarUrl?.resizedImageURL(96) {

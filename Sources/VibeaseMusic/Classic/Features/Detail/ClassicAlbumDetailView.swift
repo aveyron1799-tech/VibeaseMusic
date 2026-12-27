@@ -57,8 +57,7 @@ struct ClassicAlbumDetailView: View {
                         }
                     }
                 } else if isLoading {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, minHeight: 400)
+                    loadingHeader
                 } else if let errorMessage {
                     ClassicErrorStateView(message: errorMessage) {
                         Task { await load() }
@@ -152,6 +151,7 @@ struct ClassicAlbumDetailView: View {
                                 .padding(16)
                                 .frame(width: 380, alignment: .leading)
                         }
+                        .classicHoverScrollIndicators()
                         .frame(maxHeight: 400)
                     }
                 }
@@ -217,5 +217,34 @@ struct ClassicAlbumDetailView: View {
                 ToastCenter.shared.show(error.localizedDescription)
             }
         }
+    }
+
+    private var loadingHeader: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            HStack(alignment: .bottom, spacing: 24) {
+                ClassicSkeletonView(cornerRadius: ClassicTheme.Radius.large)
+                    .frame(width: 200, height: 200)
+                VStack(alignment: .leading, spacing: 10) {
+                    ClassicSkeletonView(cornerRadius: 4).frame(width: 60, height: 12)
+                    ClassicSkeletonView(cornerRadius: 4).frame(width: 260, height: 28)
+                    ClassicSkeletonView(cornerRadius: 4).frame(width: 160, height: 12)
+                    Spacer()
+                    ClassicSkeletonView(cornerRadius: 16).frame(width: 110, height: 34)
+                }
+                .frame(height: 200)
+            }
+            ForEach(0..<8, id: \.self) { _ in
+                HStack(spacing: 12) {
+                    ClassicSkeletonView(cornerRadius: 4).frame(width: 28, height: 12)
+                    VStack(alignment: .leading, spacing: 6) {
+                        ClassicSkeletonView(cornerRadius: 4).frame(width: 200, height: 12)
+                        ClassicSkeletonView(cornerRadius: 4).frame(width: 110, height: 10)
+                    }
+                    Spacer()
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .padding(ClassicTheme.Layout.contentInset)
     }
 }

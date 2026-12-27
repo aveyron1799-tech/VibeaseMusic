@@ -53,7 +53,8 @@ struct ClassicArtistAlbumsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(minWidth: 220)
+                    .labelsHidden()
+                    .fixedSize()
                 }
                 .padding(.horizontal, ClassicTheme.Layout.contentInset)
                 .padding(.top, 16)

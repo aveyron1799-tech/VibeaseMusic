@@ -67,7 +67,9 @@ struct ClassicLoginSheet: View {
                                 .foregroundStyle(.green)
                             Text("已扫码")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text("\(nickname)，请在手机上确认")
+                            Text(nickname.isEmpty
+                                 ? String(localized: "请在手机上确认")
+                                 : String(localized: "\(nickname)，请在手机上确认"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         default:

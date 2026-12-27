@@ -1,4 +1,6 @@
-// Classic theme: the original interface, kept intact alongside Washi.
+// Classic theme: full-bleed detail canvas with a floating Clear Liquid Glass
+// sidebar matching the menu bar player's optical design standard.
+import AppKit
 import SwiftUI
 
 struct ClassicMainWindow: View {
@@ -6,8 +8,11 @@ struct ClassicMainWindow: View {
     @Environment(AccountStore.self) private var account
     @Environment(SettingsManager.self) private var settings
     @Environment(ToastCenter.self) private var toasts
+    @Environment(\.colorScheme) private var colorScheme
 
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @AppStorage("classic.sidebarWidth") private var storedSidebarWidth: Double = 224
+    @State private var isSidebarVisible = true
+    @State private var liveSidebarDragWidth: CGFloat?
     @State private var selection: SidebarItem = .home
     @State private var path = NavigationPath()
     @State private var showLogin = false
@@ -17,63 +22,201 @@ struct ClassicMainWindow: View {
     @State private var searchFocused = false
     @State private var selectedSuggestion = -1
     @State private var homeScrollRequest = 0
+    @State private var observedWindowTitle = ""
+    @State private var isFullScreen = false
+    @State private var measuredNavOriginX: CGFloat = 92
+    @State private var suppressTopFade = false
+
+    private let sidebarOuterMargin: CGFloat = 10
+    private let minSidebarWidth: CGFloat = 200
+    private let maxSidebarWidth: CGFloat = 280
+    private let headerHeight: CGFloat = 52
+
+    private var committedSidebarWidth: CGFloat {
+        min(max(CGFloat(storedSidebarWidth), minSidebarWidth), maxSidebarWidth)
+    }
+
+    private var effectiveSidebarWidth: CGFloat {
+        let raw = liveSidebarDragWidth ?? committedSidebarWidth
+        return min(max(raw, minSidebarWidth), maxSidebarWidth)
+    }
+
+    private var isResizingSidebar: Bool {
+        liveSidebarDragWidth != nil
+    }
+
+    private var sidebarLeadingInset: CGFloat {
+        isSidebarVisible ? effectiveSidebarWidth + sidebarOuterMargin : 0
+    }
+
+    private var displayedHeaderTitle: String {
+        if !path.isEmpty, !observedWindowTitle.isEmpty, observedWindowTitle != "VibeaseMusic" {
+            return observedWindowTitle
+        }
+        switch selection {
+        case .home: return String(localized: "推荐")
+        case .explore: return String(localized: "精选")
+        case .fm: return String(localized: "漫游")
+        case .likedSongs: return String(localized: "我喜欢的音乐")
+        case .daily: return String(localized: "每日推荐")
+        case .recents: return String(localized: "最近播放")
+        case .collections: return String(localized: "我的收藏")
+        case .cloud: return String(localized: "音乐云盘")
+        case .playlist(let id):
+            if let name = account.userPlaylists.first(where: { $0.id == id })?.name {
+                return name
+            }
+            if !observedWindowTitle.isEmpty, observedWindowTitle != "VibeaseMusic" {
+                return observedWindowTitle
+            }
+            return String(localized: "歌单")
+        }
+    }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            ClassicSidebarView(selection: $selection, showLogin: $showLogin) {
-                selection = .home
-                path = NavigationPath()
-                homeScrollRequest += 1
+        ZStack(alignment: .topLeading) {
+            // Explicit canvas fill prevents stale Washi windowBackgroundColor from
+            // bleeding through during live theme switches.
+            Color(nsColor: .windowBackgroundColor)
+                .ignoresSafeArea()
+
+            // 1. Full-bleed detail canvas (Equatable-isolated so sidebar toggles never
+            // re-evaluate Home shelves / track lists synchronously on Frame 0).
+            ClassicDetailColumn(
+                selection: $selection,
+                path: $path,
+                showLogin: $showLogin,
+                searchFocused: $searchFocused,
+                sessionVersion: account.sessionVersion,
+                homeScrollRequest: homeScrollRequest,
+                likedSongsPlaylistID: account.likedSongsPlaylist?.id
+            )
+            .equatable()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .classicPlayerChrome()
+            .environment(\.classicSidebarLeadingInset, sidebarLeadingInset)
+            .environment(\.classicSidebarResizing, isResizingSidebar)
+            .onPreferenceChange(ClassicSuppressTopFadeKey.self) { suppressTopFade = $0 }
+
+            // 2. Subtle top fade over scrolling detail content (non-interactive;
+            // interactive header controls live in the window toolbar so AppKit
+            // never intercepts clicks for titlebar dragging).
+            if !player.showNowPlaying && selection != .fm && !suppressTopFade {
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.94), location: 0.0),
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.68), location: 0.62),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: headerHeight + 6)
+                .padding(.leading, sidebarLeadingInset)
+                .frame(maxWidth: .infinity, alignment: .top)
+                .ignoresSafeArea(.container, edges: .top)
+                .allowsHitTesting(false)
+                .animation(.spring(response: 0.26, dampingFraction: 0.90), value: isSidebarVisible)
             }
-                .equatable()
-                .navigationSplitViewColumnWidth(min: 200, ideal: ClassicTheme.Layout.sidebarWidth, max: 280)
-        } detail: {
-            detailStack
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .classicPlayerChrome()
+
+            // 3. Floating Clear Liquid Glass sidebar:
+            // Keep opacity at 1 while collapsed off-screen (x = -width-margin-2, shadow 0)
+            // so CoreAnimation never evicts the ClearLiquidGlassBacking SDFLayer or mask
+            // GPU textures, eliminating the Frame-1 expand pause and off-screen dead travel.
+            let showSidebar = isSidebarVisible && !player.showNowPlaying
+            floatingSidebarContainer
+                .ignoresSafeArea(.container, edges: .top)
+                .offset(x: isSidebarVisible ? 0 : -(effectiveSidebarWidth + sidebarOuterMargin + 2))
+                .opacity(player.showNowPlaying ? 0 : 1)
+                .allowsHitTesting(showSidebar)
+                .accessibilityHidden(!showSidebar)
+                .animation(.spring(response: 0.26, dampingFraction: 0.90), value: isSidebarVisible)
+                .simultaneousGesture(TapGesture().onEnded {
+                    if searchFocused { searchFocused = false }
+                })
         }
+        // Host all top-bar interactive controls inside the real window toolbar so
+        // they sit above NSTitlebarView and receive 100% of clicks, hovers & focus,
+        // while empty space between items remains natively draggable.
         .toolbar {
             if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .navigation) {
+                    toolbarLeadingCluster
+                }
+                .sharedBackgroundVisibility(.hidden)
+
+                ToolbarSpacer(.flexible)
+
                 ToolbarItem(placement: .primaryAction) {
-                    ClassicSearchFieldView(text: $searchText, isFocused: $searchFocused,
-                                    selectedSuggestion: $selectedSuggestion,
-                                    suggestions: searchSuggestions,
-                                    onSubmit: {
-                                        searchSuggestions = []
-                                        searchFocused = false
-                                        path.append(Destination.search($0))
-                                    },
-                                    onSelect: selectSearchSuggestion)
+                    toolbarSearchField
                 }
                 .sharedBackgroundVisibility(.hidden)
             } else {
+                ToolbarItem(placement: .navigation) {
+                    toolbarLeadingCluster
+                }
+                ToolbarItem(placement: .automatic) {
+                    Spacer()
+                }
                 ToolbarItem(placement: .primaryAction) {
-                    ClassicSearchFieldView(text: $searchText, isFocused: $searchFocused,
-                                    selectedSuggestion: $selectedSuggestion,
-                                    suggestions: searchSuggestions,
-                                    onSubmit: {
-                                        searchSuggestions = []
-                                        searchFocused = false
-                                        path.append(Destination.search($0))
-                                    },
-                                    onSelect: selectSearchSuggestion)
+                    toolbarSearchField
                 }
             }
         }
-        // Immersive now-playing page: hide the whole window toolbar
-        // (sidebar toggle, navigation title, search field).
+        .toolbar(removing: .title)
         .toolbar(player.showNowPlaying ? .hidden : .automatic, for: .windowToolbar)
-        .toolbarBackground(player.showNowPlaying ? .hidden : .automatic, for: .windowToolbar)
-        .background(WindowAccessor { window in
-            if window.backgroundColor != .windowBackgroundColor {
-                window.backgroundColor = .windowBackgroundColor
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .background(WindowAccessor(
+            onTitleChange: { newTitle in
+                if observedWindowTitle != newTitle {
+                    observedWindowTitle = newTitle
+                }
+            },
+            onFullScreenChange: { fullScreen in
+                if isFullScreen != fullScreen {
+                    isFullScreen = fullScreen
+                }
+            },
+            onNavOriginXChange: { originX in
+                if abs(measuredNavOriginX - originX) > 0.5 {
+                    measuredNavOriginX = originX
+                }
+            },
+            onWindow: { window in
+                if window.backgroundColor !== NSColor.windowBackgroundColor {
+                    window.backgroundColor = .windowBackgroundColor
+                }
+                if !window.titlebarAppearsTransparent {
+                    window.titlebarAppearsTransparent = true
+                }
+                if window.titleVisibility != .hidden {
+                    window.titleVisibility = .hidden
+                }
+                if window.titlebarSeparatorStyle != .none {
+                    window.titlebarSeparatorStyle = .none
+                }
             }
-        })
+        ))
+        .background {
+            // Keyboard shortcuts for sidebar toggle (⌃⌘S) and back navigation (⌘[)
+            Group {
+                Button("") { toggleSidebar() }
+                    .keyboardShortcut("s", modifiers: [.command, .control])
+                Button("") {
+                    if !path.isEmpty { path.removeLast() }
+                }
+                .keyboardShortcut("[", modifiers: .command)
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         .overlay(alignment: .topTrailing) {
             if !searchSuggestions.isEmpty && !player.showNowPlaying {
                 searchSuggestionsPanel
-                    .padding(.top, 0)
-                    .padding(.trailing, 24)
+                    .padding(.top, 4)
+                    .padding(.trailing, 20)
                     .transition(.opacity)
             }
         }
@@ -121,7 +264,7 @@ struct ClassicMainWindow: View {
         }
         .overlay {
             if player.showNowPlaying {
-                ClassicNowPlayingView { destination in
+                ClassicNowPlayingView(isFullScreen: isFullScreen) { destination in
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
@@ -145,18 +288,263 @@ struct ClassicMainWindow: View {
         .animation(.spring(duration: 0.3), value: toasts.current)
     }
 
-    private var detailStack: some View {
+    // MARK: - Floating Sidebar & Edge Resize Handle
+
+    private var floatingSidebarContainer: some View {
+        let showShadow = isSidebarVisible && !player.showNowPlaying
+        let isDark = colorScheme == .dark
+        return ZStack(alignment: .trailing) {
+            ClassicSidebarView(
+                selection: $selection,
+                showLogin: $showLogin
+            ) {
+                selection = .home
+                path = NavigationPath()
+                homeScrollRequest += 1
+            }
+            .equatable()
+            .background {
+                GlassPanelShadow(
+                    cornerRadius: ClassicSidebarView.cornerRadius,
+                    isVisible: showShadow,
+                    isDark: isDark,
+                    radius: isDark ? 20 : 18,
+                    yOffset: 7
+                )
+            }
+            .frame(width: effectiveSidebarWidth)
+
+            SidebarResizeHandle(
+                currentWidth: effectiveSidebarWidth,
+                minWidth: minSidebarWidth,
+                maxWidth: maxSidebarWidth,
+                onChange: { width in
+                    if liveSidebarDragWidth != width {
+                        liveSidebarDragWidth = width
+                    }
+                },
+                onEnd: { finalWidth in
+                    storedSidebarWidth = Double(finalWidth)
+                    liveSidebarDragWidth = nil
+                }
+            )
+            .offset(x: 4)
+        }
+        .padding(.leading, sidebarOuterMargin)
+        .padding(.top, sidebarOuterMargin)
+        .padding(.bottom, sidebarOuterMargin)
+    }
+
+    private func toggleSidebar() {
+        // Targeted animations live directly on the sidebar offset, content inset,
+        // and player bar padding so toggling never triggers a full-window animated
+        // transaction over the toolbar or detail shelves.
+        isSidebarVisible.toggle()
+    }
+
+    // MARK: - Native Toolbar Interactive Controls
+
+    /// Leading toolbar cluster positioned in AppKit's real toolbar layer so the
+    /// sidebar collapse/expand button and back button are always clickable above
+    /// the titlebar drag region.
+    private var toolbarLeadingCluster: some View {
+        let fallbackOriginX: CGFloat = isFullScreen ? 16 : 92
+        let navOriginX = measuredNavOriginX > 0 ? measuredNavOriginX : fallbackOriginX
+        let toggleSize: CGFloat = 28
+        let rightInnerMargin: CGFloat = 12
+        // Keep NSToolbarItem layout width fixed at `committedSidebarWidth` while dragging
+        // and translate visually with GPU `.offset(x: dragDelta)` so AppKit never runs
+        // synchronous NSToolbar Auto Layout constraint passes at 120Hz.
+        let expandedLeadingPad = max(
+            0,
+            sidebarOuterMargin + committedSidebarWidth - rightInnerMargin - toggleSize - navOriginX
+        )
+        let dragDelta = isSidebarVisible ? (effectiveSidebarWidth - committedSidebarWidth) : 0
+
+        return HStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if isSidebarVisible {
+                    Color.clear
+                        .frame(width: expandedLeadingPad, height: 1)
+
+                    SidebarGlassIconButton(
+                        systemName: "sidebar.leading",
+                        size: 13.5,
+                        weight: .medium,
+                        hitSize: toggleSize,
+                        action: toggleSidebar
+                    )
+                    .help("隐藏边栏")
+                    .accessibilityLabel("隐藏边栏")
+
+                    // Cross the remaining sidebar right edge + detail column leading margin
+                    Color.clear
+                        .frame(width: rightInnerMargin + 24, height: 1)
+                } else {
+                    FloatingChromeGlassButton(systemName: "sidebar.leading", size: 13.5) {
+                        toggleSidebar()
+                    }
+                    .help("显示边栏")
+                    .accessibilityLabel("显示边栏")
+                    .padding(.trailing, 10)
+                }
+
+                if !path.isEmpty {
+                    FloatingChromeGlassButton(systemName: "chevron.left", size: 12.5, weight: .semibold) {
+                        path.removeLast()
+                    }
+                    .help("返回")
+                    .accessibilityLabel("返回")
+                    .padding(.trailing, 10)
+                }
+
+                Text(displayedHeaderTitle)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.86))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .offset(x: dragDelta)
+
+            if isSidebarVisible {
+                // Invisible runway so GPU `.offset(x: dragDelta)` never clips inside NSToolbarItem
+                // when widening the sidebar up to `maxSidebarWidth`.
+                Color.clear
+                    .frame(width: max(0, maxSidebarWidth - committedSidebarWidth), height: 1)
+            }
+        }
+        // Keep NSToolbarItem layout deterministic without spring width animation
+        // so AppKit never drifts the toolbar button horizontally after collapse/expand.
+        .transaction { $0.animation = nil }
+    }
+
+    private var toolbarSearchField: some View {
+        ClassicSearchFieldView(
+            text: $searchText,
+            isFocused: $searchFocused,
+            selectedSuggestion: $selectedSuggestion,
+            suggestions: searchSuggestions,
+            onSubmit: {
+                searchSuggestions = []
+                searchFocused = false
+                path.append(Destination.search($0))
+            },
+            onSelect: selectSearchSuggestion
+        )
+        .padding(.trailing, 8)
+    }
+
+    // MARK: - Search suggestions panel
+
+    private var searchSuggestionsPanel: some View {
+        let panelRadius: CGFloat = 14
+        let shape = RoundedRectangle(cornerRadius: panelRadius, style: .continuous)
+        let isDark = colorScheme == .dark
+
+        return VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(searchSuggestions.enumerated()), id: \.element.id) { index, suggestion in
+                Button {
+                    selectSearchSuggestion(suggestion)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: suggestion.icon)
+                            .frame(width: 18)
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(suggestion.title).lineLimit(1)
+                            Text(suggestion.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        index == selectedSuggestion
+                            ? (isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.085))
+                            : .clear,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(
+                                index == selectedSuggestion
+                                    ? (isDark ? Color.white.opacity(0.20) : Color.black.opacity(0.08))
+                                    : .clear,
+                                lineWidth: 0.5
+                            )
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(8)
+        .frame(width: 244)
+        .background {
+            // Strictly neutral achromatic tint matching ClassicSidebarView (zero blue cast).
+            ClearLiquidGlassBacking(
+                cornerRadius: panelRadius,
+                tint: isDark
+                    ? Color(white: 0.08).opacity(0.56)
+                    : Color.white.opacity(0.62)
+            )
+        }
+        .clipShape(shape)
+        .overlay(DualSpecularRim(cornerRadius: panelRadius, tone: .adaptive(colorScheme)))
+        .shadow(color: .black.opacity(isDark ? 0.34 : 0.12), radius: 16, y: 6)
+    }
+
+    private func selectSearchSuggestion(_ suggestion: ClassicSearchSuggestion) {
+        searchFocused = false
+        searchSuggestions = []
+        switch suggestion {
+        case .query(let query): path.append(Destination.search(query))
+        case .song(let track): player.playTrack(track)
+        case .artist(let artist): path.append(Destination.artist(artist.id))
+        case .album(let album): path.append(Destination.album(album.id))
+        }
+    }
+}
+
+// MARK: - Equatable Detail Column (Prevents Sidebar Toggle Re-evaluation Hitch)
+
+private struct ClassicDetailColumn: View, Equatable {
+    nonisolated static func == (lhs: ClassicDetailColumn, rhs: ClassicDetailColumn) -> Bool {
+        MainActor.assumeIsolated {
+            lhs.selection == rhs.selection
+                && lhs.path == rhs.path
+                && lhs.showLogin == rhs.showLogin
+                && lhs.searchFocused == rhs.searchFocused
+                && lhs.sessionVersion == rhs.sessionVersion
+                && lhs.homeScrollRequest == rhs.homeScrollRequest
+                && lhs.likedSongsPlaylistID == rhs.likedSongsPlaylistID
+        }
+    }
+
+    @Binding var selection: SidebarItem
+    @Binding var path: NavigationPath
+    @Binding var showLogin: Bool
+    @Binding var searchFocused: Bool
+    let sessionVersion: Int
+    let homeScrollRequest: Int
+    let likedSongsPlaylistID: Int?
+
+    var body: some View {
         NavigationStack(path: $path) {
             rootView
-                .id(account.sessionVersion)
+                .id(sessionVersion)
+                .navigationBarBackButtonHidden(true)
+                .classicSidebarContentInset()
                 .classicPlayerContentInset()
                 .classicAppDestinations()
         }
         .onChange(of: selection) {
             path = NavigationPath()
         }
-        .onChange(of: account.sessionVersion) {
-            // Discard detail routes belonging to the previous account too.
+        .onChange(of: sessionVersion) {
             path = NavigationPath()
             selection = .home
         }
@@ -176,9 +564,9 @@ struct ClassicMainWindow: View {
         case .fm:
             ClassicFMView()
         case .likedSongs:
-            if let playlist = account.likedSongsPlaylist {
-                ClassicPlaylistDetailView(playlistID: playlist.id, isLikedList: true)
-                    .id(playlist.id)
+            if let id = likedSongsPlaylistID {
+                ClassicPlaylistDetailView(playlistID: id, isLikedList: true)
+                    .id(id)
             } else {
                 loginPrompt
             }
@@ -209,52 +597,110 @@ struct ClassicMainWindow: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    private var searchSuggestionsPanel: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(searchSuggestions.enumerated()), id: \.element.id) { index, suggestion in
-                Button {
-                    selectSearchSuggestion(suggestion)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: suggestion.icon)
-                            .frame(width: 18)
-                            .foregroundStyle(.secondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(suggestion.title).lineLimit(1)
-                            Text(suggestion.subtitle)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+// MARK: - Floating Chrome Circular Glass Button
+
+private struct FloatingChromeGlassButton: View {
+    let systemName: String
+    var size: CGFloat = 13
+    var weight: Font.Weight = .medium
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(
+                        isDark
+                            ? Color.white.opacity(isHovering ? 0.18 : 0.10)
+                            : Color.white.opacity(isHovering ? 0.88 : 0.68)
+                    )
+                    .overlay(
+                        Circle().strokeBorder(
+                            LinearGradient(
+                                colors: isDark
+                                    ? [.white.opacity(0.38), .white.opacity(0.10)]
+                                    : [.white.opacity(0.95), .white.opacity(0.35)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.8
+                        )
+                    )
+                    .overlay {
+                        if !isDark {
+                            Circle().strokeBorder(Color.black.opacity(0.07), lineWidth: 0.5)
                         }
-                        Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(index == selectedSuggestion ? ClassicTheme.accent.opacity(0.12) : .clear,
-                                in: RoundedRectangle(cornerRadius: 7))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                    .shadow(color: .black.opacity(isDark ? 0.24 : 0.07), radius: 6, y: 2)
+
+                Image(systemName: systemName)
+                    .font(.system(size: size, weight: weight))
+                    .foregroundStyle(isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.76))
             }
+            .frame(width: 30, height: 30)
+            .contentShape(Circle())
         }
-        .padding(8)
-        .frame(width: 230)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 5)
-    }
-
-    private func selectSearchSuggestion(_ suggestion: ClassicSearchSuggestion) {
-        searchFocused = false
-        searchSuggestions = []
-        switch suggestion {
-        case .query(let query): path.append(Destination.search(query))
-        case .song(let track): player.playTrack(track)
-        case .artist(let artist): path.append(Destination.artist(artist.id))
-        case .album(let album): path.append(Destination.album(album.id))
+        .buttonStyle(GlassPressStyle())
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering }
         }
     }
+}
 
+// MARK: - Sidebar Edge Resize Handle
+
+private struct SidebarResizeHandle: View {
+    let currentWidth: CGFloat
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+    let onChange: (CGFloat) -> Void
+    let onEnd: (CGFloat) -> Void
+
+    @State private var dragStartWidth: CGFloat?
+    @State private var cursorPushed = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: 8)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering, !cursorPushed {
+                    NSCursor.resizeLeftRight.push()
+                    cursorPushed = true
+                } else if !hovering, cursorPushed {
+                    NSCursor.pop()
+                    cursorPushed = false
+                }
+            }
+            .onDisappear {
+                if cursorPushed {
+                    NSCursor.pop()
+                    cursorPushed = false
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let base = dragStartWidth ?? currentWidth
+                        if dragStartWidth == nil { dragStartWidth = base }
+                        let clamped = round(min(max(base + value.translation.width, minWidth), maxWidth))
+                        onChange(clamped)
+                    }
+                    .onEnded { value in
+                        let base = dragStartWidth ?? currentWidth
+                        let clamped = round(min(max(base + value.translation.width, minWidth), maxWidth))
+                        dragStartWidth = nil
+                        onEnd(clamped)
+                    }
+            )
+    }
 }
 
 // MARK: - Search field
@@ -304,8 +750,12 @@ struct ClassicSearchFieldView: View {
     let onSubmit: (String) -> Void
     let onSelect: (ClassicSearchSuggestion) -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var placeholder = "搜索音乐、歌手、专辑"
+    @State private var placeholderQuery = ""
     @FocusState private var focused: Bool
+
+    private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -316,7 +766,7 @@ struct ClassicSearchFieldView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5))
                 .focused($focused)
-                .frame(width: 190)
+                .frame(width: 186)
                 .onKeyPress(.downArrow) {
                     guard isFocused, !suggestions.isEmpty else { return .ignored }
                     selectedSuggestion = min(selectedSuggestion + 1, suggestions.count - 1)
@@ -358,12 +808,35 @@ struct ClassicSearchFieldView: View {
                 .help("清空")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.primary.opacity(focused ? 0.18 : 0.08), lineWidth: 1))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background {
+            Capsule()
+                .fill(
+                    isDark
+                        ? Color.white.opacity(focused ? 0.14 : 0.08)
+                        : Color.white.opacity(focused ? 0.88 : 0.66)
+                )
+        }
+        .overlay(
+            Capsule().strokeBorder(
+                LinearGradient(
+                    colors: isDark
+                        ? [.white.opacity(focused ? 0.36 : 0.22), .white.opacity(0.08)]
+                        : [.white.opacity(0.95), .white.opacity(0.35)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.8
+            )
+        )
+        .overlay {
+            if !isDark {
+                Capsule().strokeBorder(Color.black.opacity(focused ? 0.12 : 0.07), lineWidth: 0.5)
+            }
+        }
+        .shadow(color: .black.opacity(isDark ? 0.22 : 0.05), radius: focused ? 8 : 5, y: 2)
         .animation(ClassicAnimation.quick, value: focused)
-        .padding(.trailing, 16)
         .task {
             if let keyword = try? await NeteaseAPI.searchDefaultKeyword(), !keyword.isEmpty {
                 placeholder = keyword
@@ -371,22 +844,31 @@ struct ClassicSearchFieldView: View {
             }
         }
     }
-
-    @State private var placeholderQuery = ""
-
 }
 
 // MARK: - Toast
 
 struct ClassicToastView: View {
     let toast: Toast
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let radius: CGFloat = 12
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Text(toast.message)
             .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(isDark ? Color.white.opacity(0.94) : Color.black.opacity(0.88))
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
-            .classicCompatGlass(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
+            .background {
+                ClearLiquidGlassBacking(
+                    cornerRadius: radius,
+                    tint: isDark ? Color(white: 0.08).opacity(0.58) : Color.white.opacity(0.68)
+                )
+            }
+            .clipShape(shape)
+            .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
+            .shadow(color: .black.opacity(isDark ? 0.32 : 0.10), radius: 12, y: 4)
     }
 }

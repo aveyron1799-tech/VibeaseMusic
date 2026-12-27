@@ -27,6 +27,7 @@ struct TrackRow: View {
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
     @State private var isHovering = false
+    @State private var isHoveringAlbum = false
 
     private var isCurrent: Bool { player.currentTrack?.id == track.id }
     private var isPlayable: Bool { playability == .playable }
@@ -70,10 +71,12 @@ struct TrackRow: View {
                 NavigationLink(value: Destination.album(track.album.id)) {
                     Text(track.album.name)
                         .font(.system(size: 12))
-                        .foregroundStyle(Theme.ink.opacity(0.5))
+                        .foregroundStyle(Theme.ink.opacity(isHoveringAlbum ? 0.9 : 0.5))
+                        .underline(isHoveringAlbum)
                         .lineLimit(1)
                 }
                 .buttonStyle(.plain)
+                .onHover { isHoveringAlbum = $0 }
                 .frame(maxWidth: 220, alignment: .leading)
             }
 
@@ -150,6 +153,8 @@ struct TrackRow: View {
             let liked = account.isLiked(track.id)
             LikeButton(trackID: track.id, size: 12, restingColor: Theme.ink.opacity(0.5), diameter: 24)
                 .opacity(liked || isHovering ? 1 : 0)
+                .allowsHitTesting(liked || isHovering)
+                .accessibilityHidden(!(liked || isHovering))
 
             Text(track.durationText)
                 .font(.system(size: 11.5).monospacedDigit())
@@ -249,6 +254,9 @@ struct TrackListView: View {
     var body: some View {
         let entries = tracks.enumerated().map { (key: "\($0.offset)-\($0.element.id)", index: $0.offset, track: $0.element) }
         LazyVStack(spacing: 1) {
+            if style == .full, !tracks.isEmpty {
+                columnHeader
+            }
             ForEach(entries, id: \.key) { entry in
                 let track = entry.track
                 TrackRow(
@@ -267,6 +275,30 @@ struct TrackListView: View {
         .sheet(item: $addToPlaylistTrack) { track in
             AddToPlaylistSheet(track: track)
         }
+    }
+
+    private var columnHeader: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 12) {
+                Text("#")
+                    .frame(width: 28)
+                Text("标题")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("专辑")
+                    .frame(maxWidth: 220, alignment: .leading)
+                Text("时长")
+                    .frame(width: 68, alignment: .trailing)
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .tracking(1)
+            .foregroundStyle(Theme.ink.opacity(0.38))
+            .padding(.horizontal, 10)
+            Rectangle()
+                .fill(Theme.hairline)
+                .frame(height: 0.75)
+                .padding(.horizontal, 10)
+        }
+        .padding(.bottom, 4)
     }
 
     private var playableTracks: [Track] {

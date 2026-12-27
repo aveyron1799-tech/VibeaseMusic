@@ -26,11 +26,6 @@ struct ArtistDetailView: View {
                     featuredContent
                         .padding(.horizontal, Theme.Layout.contentInset)
 
-                    if showAllSongs {
-                        TrackListView(tracks: Array(hotSongs.prefix(50)), style: .compact, source: .artist(artistID))
-                            .padding(.horizontal, Theme.Layout.contentInset - 10)
-                    }
-
                     if !albums.isEmpty {
                         Shelf(title: "专辑", destination: .artistAlbums(artistID, artist.name)) {
                             ForEach(albums) { album in albumCard(album) }
@@ -77,67 +72,128 @@ struct ArtistDetailView: View {
     }
 
     private var featuredContent: some View {
-        HStack(alignment: .top, spacing: 30) {
-            if let release = latestRelease {
-                VStack(alignment: .leading, spacing: 14) {
-                    SectionHeader(title: "最新发行")
-                    NavigationLink(value: Destination.album(release.id)) {
-                        HStack(alignment: .top, spacing: 12) {
-                            CoverArtwork(url: release.picUrl?.resizedImageURL(384), size: 136)
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(release.publishYear)
-                                    .font(.serif(12, .medium))
-                                    .tracking(1.5)
-                                    .foregroundStyle(Theme.accent)
-                                Text(release.name)
-                                    .font(.serif(15, .bold))
-                                    .foregroundStyle(Theme.ink)
-                                    .lineLimit(3)
-                                Text("\(release.size) 首歌曲")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(Theme.ink.opacity(0.5))
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.interactiveCard)
+        VStack(alignment: .leading, spacing: 24) {
+            if showAllSongs {
+                if let release = latestRelease {
+                    latestReleaseBlock(release)
                 }
-                .frame(width: 270, alignment: .leading)
-            }
+                if !hotSongs.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        hotSongsHeader
+                        TrackListView(
+                            tracks: Array(hotSongs.prefix(50)),
+                            style: .compact,
+                            source: .artist(artistID)
+                        )
+                        .padding(.horizontal, -10)
+                    }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 30) {
+                        if let release = latestRelease {
+                            latestReleaseBlock(release)
+                                .frame(width: 264, alignment: .leading)
+                        }
+                        if !hotSongs.isEmpty {
+                            hotSongsPreview(twoColumns: true)
+                                .frame(minWidth: 460, maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
 
-            if !hotSongs.isEmpty {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        SectionHeader(title: "歌曲排行")
-                        Spacer()
-                        if hotSongs.count > 6 {
-                            Button(showAllSongs ? "收起" : "查看全部") {
-                                withAnimation(AppAnimation.standard) { showAllSongs.toggle() }
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.ink.opacity(0.5))
+                    HStack(alignment: .top, spacing: 26) {
+                        if let release = latestRelease {
+                            latestReleaseBlock(release)
+                                .frame(width: 256, alignment: .leading)
+                        }
+                        if !hotSongs.isEmpty {
+                            hotSongsPreview(twoColumns: false)
+                                .frame(minWidth: 260, maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    HStack(alignment: .top, spacing: 18) {
-                        VStack(spacing: 4) {
-                            ForEach(Array(hotSongs.prefix(3).enumerated()), id: \.element.id) { idx, track in
-                                topSongRow(track, index: idx + 1)
-                            }
+
+                    VStack(alignment: .leading, spacing: 24) {
+                        if let release = latestRelease {
+                            latestReleaseBlock(release)
                         }
-                        .frame(maxWidth: .infinity)
-                        VStack(spacing: 4) {
-                            ForEach(Array(hotSongs.dropFirst(3).prefix(3).enumerated()), id: \.element.id) { idx, track in
-                                topSongRow(track, index: idx + 4)
-                            }
+                        if !hotSongs.isEmpty {
+                            hotSongsPreview(twoColumns: false)
                         }
-                        .frame(maxWidth: .infinity)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func latestReleaseBlock(_ release: AlbumSummary) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SectionHeader(title: "最新发行")
+            NavigationLink(value: Destination.album(release.id)) {
+                HStack(alignment: .top, spacing: 12) {
+                    CoverArtwork(url: release.picUrl?.resizedImageURL(384), size: 136)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(release.publishYear)
+                            .font(.serif(12, .medium))
+                            .tracking(1.5)
+                            .foregroundStyle(Theme.accent)
+                        Text(release.name)
+                            .font(.serif(15, .bold))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(3)
+                        Text("\(release.size) 首歌曲")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.ink.opacity(0.5))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.interactiveCard)
+        }
+    }
+
+    private var hotSongsHeader: some View {
+        HStack {
+            SectionHeader(title: "歌曲排行")
+            Spacer()
+            if hotSongs.count > 6 {
+                Button(showAllSongs ? "收起" : "查看全部") {
+                    withAnimation(AppAnimation.standard) { showAllSongs.toggle() }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.ink.opacity(0.5))
+            }
+        }
+    }
+
+    private func hotSongsPreview(twoColumns: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            hotSongsHeader
+            if twoColumns {
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(spacing: 4) {
+                        ForEach(Array(hotSongs.prefix(3).enumerated()), id: \.element.id) { idx, track in
+                            topSongRow(track, index: idx + 1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    VStack(spacing: 4) {
+                        ForEach(Array(hotSongs.dropFirst(3).prefix(3).enumerated()), id: \.element.id) { idx, track in
+                            topSongRow(track, index: idx + 4)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                VStack(spacing: 4) {
+                    ForEach(Array(hotSongs.prefix(6).enumerated()), id: \.element.id) { idx, track in
+                        topSongRow(track, index: idx + 1)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func topSongRow(_ track: Track, index: Int) -> some View {
@@ -256,6 +312,7 @@ struct ArtistDetailView: View {
                             .padding(20)
                             .frame(width: 340, alignment: .leading)
                         }
+                        .hoverScrollIndicators()
                         .frame(maxHeight: 420)
                     }
                 }

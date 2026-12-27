@@ -6,12 +6,17 @@ import SwiftUI
 struct ClassicLyricsPanel: View {
     @Environment(PlayerService.self) private var player
     @Environment(SettingsManager.self) private var settings
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var activeIndex: Int?
     @State private var isUserScrolling = false
     @State private var resumeTask: Task<Void, Never>?
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let radius = ClassicTheme.Radius.panel
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+
         VStack(spacing: 0) {
             header
             Divider().opacity(0.3)
@@ -19,12 +24,15 @@ struct ClassicLyricsPanel: View {
         }
         .frame(width: 320)
         .frame(maxHeight: .infinity)
-        .classicCompatGlass(interactive: true, in: RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 0.5)
-        )
+        .background {
+            ClearLiquidGlassBacking(
+                cornerRadius: radius,
+                tint: isDark ? Color(white: 0.08).opacity(0.54) : Color.white.opacity(0.60)
+            )
+        }
+        .clipShape(shape)
+        .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
+        .shadow(color: .black.opacity(isDark ? 0.34 : 0.09), radius: 18, y: 6)
     }
 
     private var header: some View {
@@ -148,8 +156,12 @@ struct ClassicLyricsPanel: View {
 
 struct ClassicQueuePanel: View {
     @Environment(PlayerService.self) private var player
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let radius = ClassicTheme.Radius.panel
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let upcoming = player.upcomingTracks
         let fmHistory = player.isFMMode ? player.fmPlayedTracks : []
         let totalCount = upcoming.count + (player.hasCurrentTrack ? 1 : 0) + fmHistory.count
@@ -190,12 +202,15 @@ struct ClassicQueuePanel: View {
         }
         .frame(width: 340)
         .frame(maxHeight: .infinity)
-        .classicCompatGlass(interactive: true, in: RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 0.5)
-        )
+        .background {
+            ClearLiquidGlassBacking(
+                cornerRadius: radius,
+                tint: isDark ? Color(white: 0.08).opacity(0.54) : Color.white.opacity(0.60)
+            )
+        }
+        .clipShape(shape)
+        .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
+        .shadow(color: .black.opacity(isDark ? 0.34 : 0.09), radius: 18, y: 6)
     }
 
     private func header(count: Int) -> some View {

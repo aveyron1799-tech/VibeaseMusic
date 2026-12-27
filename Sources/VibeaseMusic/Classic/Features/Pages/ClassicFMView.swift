@@ -12,14 +12,15 @@ struct ClassicFMView: View {
         GeometryReader { geometry in
             Group {
                 if account.hasAuthCookie {
-                    content(coverSize: min(300, max(120, geometry.size.height - 200)))
+                    content(coverSize: min(300, max(120, geometry.size.height - 220)))
                 } else {
                     loginPrompt
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
-            .background { backdrop.frame(width: geometry.size.width, height: geometry.size.height).clipped() }
         }
+        // Full-bleed atmospheric backdrop extends behind the floating Liquid Glass sidebar.
+        .background { backdrop.ignoresSafeArea() }
         .navigationTitle("漫游")
         .toolbarBackgroundVisibility(.hidden, for: .automatic)
     }
@@ -110,6 +111,7 @@ struct ClassicFMView: View {
 
         }
         .padding(.horizontal, 40)
+        .padding(.bottom, 32)
     }
 
     private var controls: some View {
@@ -156,9 +158,19 @@ struct ClassicFMView: View {
             .help("下一首")
 
             if let track {
-                ClassicLikeButton(trackID: track.id, size: 16)
-                    .frame(width: 48, height: 48)
-                    .background(.primary.opacity(0.06), in: Circle())
+                let liked = account.isLiked(track.id)
+                Button {
+                    Task { await account.toggleLike(trackID: track.id) }
+                } label: {
+                    Image(systemName: liked ? "heart.fill" : "heart")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(liked ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.secondary))
+                        .frame(width: 48, height: 48)
+                        .background(.primary.opacity(0.06), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.classicPressable)
+                .help(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
             }
         }
     }

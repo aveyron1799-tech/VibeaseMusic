@@ -89,7 +89,11 @@ struct SettingsView: View {
                             }
                         }
                     } else {
-                        SettingsRow("未登录") { EmptyView() }
+                        SettingsRow("未登录") {
+                            Text("在主窗口侧边栏底部扫码登录")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.ink.opacity(0.48))
+                        }
                     }
                 }
 
@@ -106,7 +110,8 @@ struct SettingsView: View {
         }
         .hoverScrollIndicators()
         .background { PaperBackground().ignoresSafeArea() }
-        .frame(width: 440, height: 480)
+        .background(WashiSettingsWindowReset())
+        .frame(width: 472, height: 620)
         .task { updateCacheSize() }
     }
 
@@ -236,4 +241,30 @@ private struct SettingsDivider: View {
             .frame(height: 0.75)
             .padding(.leading, 14)
     }
+}
+
+/// Restores opaque paper chrome on the shared Settings window when switching
+/// back from Classic's transparent Liquid Glass settings surface.
+private struct WashiSettingsWindowReset: NSViewRepresentable {
+    final class ViewHost: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+        func apply() {
+            guard let window else { return }
+            if window.styleMask.contains(.fullSizeContentView) {
+                window.styleMask.remove(.fullSizeContentView)
+            }
+            if !window.isOpaque { window.isOpaque = true }
+            if window.backgroundColor !== Theme.windowBackground {
+                window.backgroundColor = Theme.windowBackground
+            }
+            if window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = false }
+            if window.titlebarSeparatorStyle != .automatic { window.titlebarSeparatorStyle = .automatic }
+        }
+    }
+
+    func makeNSView(context: Context) -> ViewHost { ViewHost() }
+    func updateNSView(_ nsView: ViewHost, context: Context) { nsView.apply() }
 }

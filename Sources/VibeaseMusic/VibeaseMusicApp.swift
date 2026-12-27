@@ -25,6 +25,13 @@ struct VibeaseMusicApp: App {
                 // No system focus ring on buttons; hover and press states carry the feedback.
                 .focusEffectDisabled()
                 .preferredColorScheme(settings.appearance.colorScheme)
+                .onChange(of: settings.uiTheme) { _, newTheme in
+                    if let window = WindowManager.shared.mainWindow {
+                        window.backgroundColor = newTheme == .washi
+                            ? Theme.windowBackground
+                            : .windowBackgroundColor
+                    }
+                }
                 .frame(minWidth: Theme.Layout.minWindowWidth,
                        minHeight: Theme.Layout.minWindowHeight)
         }
@@ -92,7 +99,7 @@ struct VibeaseMusicApp: App {
             }
                 .environment(account)
                 .environment(settings)
-                .tint(themeAccent)
+                .tint(settings.uiTheme == .washi ? Theme.accent : .primary)
                 // No system focus ring on buttons; hover and press states carry the feedback.
                 .focusEffectDisabled()
                 .preferredColorScheme(settings.appearance.colorScheme)

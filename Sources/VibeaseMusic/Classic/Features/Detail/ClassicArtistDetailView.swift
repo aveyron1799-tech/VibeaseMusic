@@ -27,11 +27,6 @@ struct ClassicArtistDetailView: View {
                     featuredContent
                         .padding(.horizontal, ClassicTheme.Layout.contentInset)
 
-                    if showAllSongs {
-                        ClassicTrackListView(tracks: Array(hotSongs.prefix(50)), style: .compact, source: .artist(artistID))
-                            .padding(.horizontal, ClassicTheme.Layout.contentInset - 10)
-                    }
-
                     if !albums.isEmpty {
                         ClassicShelf(title: "专辑", destination: .artistAlbums(artistID, artist.name)) {
                             ForEach(albums) { album in albumCard(album) }
@@ -75,6 +70,7 @@ struct ClassicArtistDetailView: View {
             }
         }
         .classicHoverScrollIndicators()
+        .preference(key: ClassicSuppressTopFadeKey.self, value: true)
         .navigationTitle(artist?.name ?? String(localized: "歌手"))
         .task(id: artistID) { await load() }
     }
@@ -84,65 +80,127 @@ struct ClassicArtistDetailView: View {
     }
 
     private var featuredContent: some View {
-        HStack(alignment: .top, spacing: 30) {
-            if let release = latestRelease {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("最新发行")
-                        .font(.system(size: 18, weight: .bold))
-                    NavigationLink(value: Destination.album(release.id)) {
-                        HStack(alignment: .top, spacing: 12) {
-                            CachedAsyncImage(url: release.picUrl?.resizedImageURL(384))
-                                .frame(width: 140, height: 140)
-                                .clipShape(RoundedRectangle(cornerRadius: 9))
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(release.publishYear)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                Text(release.name)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .lineLimit(3)
-                                Text("\(release.size) 首歌曲")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.classicInteractiveCard)
+        VStack(alignment: .leading, spacing: 24) {
+            if showAllSongs {
+                if let release = latestRelease {
+                    latestReleaseBlock(release)
                 }
-                .frame(width: 270, alignment: .leading)
-            }
+                if !hotSongs.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        hotSongsHeader
+                        ClassicTrackListView(
+                            tracks: Array(hotSongs.prefix(50)),
+                            style: .compact,
+                            source: .artist(artistID)
+                        )
+                        .padding(.horizontal, -10)
+                    }
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    // Wide layout: Latest Release + 2-column Top Songs (guaranteed >= 220pt per column)
+                    HStack(alignment: .top, spacing: 30) {
+                        if let release = latestRelease {
+                            latestReleaseBlock(release)
+                                .frame(width: 264, alignment: .leading)
+                        }
+                        if !hotSongs.isEmpty {
+                            hotSongsPreview(twoColumns: true)
+                                .frame(minWidth: 460, maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
 
-            if !hotSongs.isEmpty {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        Text("歌曲排行")
-                            .font(.system(size: 18, weight: .bold))
-                        Spacer()
-                        if hotSongs.count > 6 {
-                            Button(showAllSongs ? "收起" : "查看全部") {
-                                withAnimation(ClassicAnimation.standard) { showAllSongs.toggle() }
-                            }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
+                    // Medium layout: Latest Release + spacious single-column Top Songs
+                    HStack(alignment: .top, spacing: 26) {
+                        if let release = latestRelease {
+                            latestReleaseBlock(release)
+                                .frame(width: 256, alignment: .leading)
+                        }
+                        if !hotSongs.isEmpty {
+                            hotSongsPreview(twoColumns: false)
+                                .frame(minWidth: 260, maxWidth: .infinity, alignment: .leading)
                         }
                     }
-                    HStack(alignment: .top, spacing: 18) {
-                        VStack(spacing: 4) {
-                            ForEach(Array(hotSongs.prefix(3))) { track in topSongRow(track) }
+
+                    // Compact fallback: stacked cleanly
+                    VStack(alignment: .leading, spacing: 24) {
+                        if let release = latestRelease {
+                            latestReleaseBlock(release)
                         }
-                        .frame(maxWidth: .infinity)
-                        VStack(spacing: 4) {
-                            ForEach(Array(hotSongs.dropFirst(3).prefix(3))) { track in topSongRow(track) }
+                        if !hotSongs.isEmpty {
+                            hotSongsPreview(twoColumns: false)
                         }
-                        .frame(maxWidth: .infinity)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func latestReleaseBlock(_ release: AlbumSummary) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("最新发行")
+                .font(.system(size: 18, weight: .bold))
+            NavigationLink(value: Destination.album(release.id)) {
+                HStack(alignment: .top, spacing: 12) {
+                    CachedAsyncImage(url: release.picUrl?.resizedImageURL(384))
+                        .frame(width: 140, height: 140)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(release.publishYear)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(release.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(3)
+                        Text("\(release.size) 首歌曲")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.classicInteractiveCard)
+        }
+    }
+
+    private var hotSongsHeader: some View {
+        HStack {
+            Text("歌曲排行")
+                .font(.system(size: 18, weight: .bold))
+            Spacer()
+            if hotSongs.count > 6 {
+                Button(showAllSongs ? "收起" : "查看全部") {
+                    withAnimation(ClassicAnimation.standard) { showAllSongs.toggle() }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func hotSongsPreview(twoColumns: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            hotSongsHeader
+            if twoColumns {
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(spacing: 4) {
+                        ForEach(Array(hotSongs.prefix(3))) { track in topSongRow(track) }
+                    }
+                    .frame(maxWidth: .infinity)
+                    VStack(spacing: 4) {
+                        ForEach(Array(hotSongs.dropFirst(3).prefix(3))) { track in topSongRow(track) }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            } else {
+                VStack(spacing: 4) {
+                    ForEach(Array(hotSongs.prefix(6))) { track in topSongRow(track) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func topSongRow(_ track: Track) -> some View {
@@ -193,8 +251,15 @@ struct ClassicArtistDetailView: View {
                 .blur(radius: 24)
                 .drawingGroup()
                 .overlay(.black.opacity(0.56))
-            LinearGradient(colors: [.clear, Color(nsColor: .windowBackgroundColor).opacity(0.6)],
-                           startPoint: .center, endPoint: .bottom)
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.65), location: 0.72),
+                    .init(color: Color(nsColor: .windowBackgroundColor), location: 1.0),
+                ],
+                startPoint: .center,
+                endPoint: .bottom
+            )
 
             VStack(spacing: 10) {
                 CachedAsyncImage(url: artist.picUrl?.resizedImageURL(512))
@@ -230,6 +295,7 @@ struct ClassicArtistDetailView: View {
                             .padding(18)
                             .frame(width: 300, alignment: .leading)
                         }
+                        .classicHoverScrollIndicators()
                         .frame(maxHeight: 420)
                     }
 

@@ -113,7 +113,7 @@ struct ClassicShelf<Content: View>: View {
 
     @State private var controller = ShelfScrollController()
 
-    private var contentHeight: CGFloat { ClassicTheme.Layout.cardSize + 60 }
+    private var contentHeight: CGFloat { ClassicTheme.Layout.cardSize + 68 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -141,6 +141,8 @@ struct ClassicShelf<Content: View>: View {
                     content()
                     Spacer().frame(width: ClassicTheme.Layout.contentInset - spacing)
                 }
+                // Room for hover scale (1.02) and shadow without clipping at the top edge.
+                .padding(.top, 8)
             }
             .frame(height: contentHeight)
             .overlay {
@@ -167,11 +169,12 @@ private struct ClassicShelfPagerOverlay: View {
 
     private func pagerButton(direction: Int, available: Bool) -> some View {
         let visible = isHovering && available
+        let label: LocalizedStringKey = direction < 0 ? "上一页" : "下一页"
         return Button {
             controller.scrollByPage(direction: direction)
         } label: {
-            Text(direction < 0 ? "←" : "→")
-                .font(.system(size: 14, weight: .semibold))
+            Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.primary)
                 .frame(width: 30, height: 30)
                 .classicCompatGlass(interactive: true, in: Circle())
@@ -182,6 +185,8 @@ private struct ClassicShelfPagerOverlay: View {
         .buttonStyle(.plain)
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
+        .accessibilityLabel(label)
+        .help(label)
         .animation(ClassicAnimation.quick, value: visible)
         .padding(.horizontal, 6)
     }

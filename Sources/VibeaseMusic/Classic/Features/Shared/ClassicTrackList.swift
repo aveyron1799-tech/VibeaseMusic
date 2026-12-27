@@ -28,6 +28,7 @@ struct ClassicTrackRow: View {
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
     @State private var isHovering = false
+    @State private var isHoveringAlbum = false
 
     private var isCurrent: Bool { player.currentTrack?.id == track.id }
     private var isPlayable: Bool { playability == .playable }
@@ -69,10 +70,12 @@ struct ClassicTrackRow: View {
                 NavigationLink(value: Destination.album(track.album.id)) {
                     Text(track.album.name)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isHoveringAlbum ? .primary : .secondary)
+                        .underline(isHoveringAlbum)
                         .lineLimit(1)
                 }
                 .buttonStyle(.plain)
+                .onHover { isHoveringAlbum = $0 }
                 .frame(maxWidth: 220, alignment: .leading)
             }
 
@@ -146,6 +149,8 @@ struct ClassicTrackRow: View {
             }
             .buttonStyle(.classicPressable)
             .opacity(liked || isHovering ? 1 : 0)
+            .allowsHitTesting(liked || isHovering)
+            .accessibilityHidden(!(liked || isHovering))
 
             Text(track.durationText)
                 .font(.system(size: 11.5).monospacedDigit())
@@ -244,6 +249,9 @@ struct ClassicTrackListView: View {
     var body: some View {
         let entries = tracks.enumerated().map { (key: "\($0.offset)-\($0.element.id)", index: $0.offset, track: $0.element) }
         LazyVStack(spacing: 1) {
+            if style == .full, !tracks.isEmpty {
+                columnHeader
+            }
             ForEach(entries, id: \.key) { entry in
                 let track = entry.track
                 ClassicTrackRow(
@@ -262,6 +270,29 @@ struct ClassicTrackListView: View {
         .sheet(item: $addToPlaylistTrack) { track in
             ClassicAddToPlaylistSheet(track: track)
         }
+    }
+
+    private var columnHeader: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 12) {
+                Text("#")
+                    .frame(width: 28)
+                Text("标题")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("专辑")
+                    .frame(maxWidth: 220, alignment: .leading)
+                Text("时长")
+                    .frame(width: 58, alignment: .trailing)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 10)
+            Rectangle()
+                .fill(.primary.opacity(0.06))
+                .frame(height: 0.5)
+                .padding(.horizontal, 10)
+        }
+        .padding(.bottom, 4)
     }
 
     private var playableTracks: [Track] {
