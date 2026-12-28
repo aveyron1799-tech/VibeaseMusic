@@ -77,8 +77,10 @@ enum NeteaseAPI {
     }
 
     static func userPlaylists(uid: Int, limit: Int = 2000, offset: Int = 0) async throws -> [PlaylistSummary] {
-        try await weapi(UserPlaylistsResponse.self, "/user/playlist",
-                        ["uid": uid, "limit": limit, "offset": offset, "includeVideo": true]).playlist
+        try await APICache.shared.cached("userPlaylists:\(uid):\(limit):\(offset)", ttl: 90, userScoped: true) {
+            try await weapi(UserPlaylistsResponse.self, "/user/playlist",
+                            ["uid": uid, "limit": limit, "offset": offset, "includeVideo": true]).playlist
+        }
     }
 
     struct LikelistResponse: Decodable {
@@ -90,11 +92,16 @@ enum NeteaseAPI {
     }
 
     static func likeTrack(id: Int, like: Bool) async throws {
-        let resp = try await weapi(CodeOnly.self, "/radio/like?alg=itembased&trackId=\(id)&time=3",
-                                   ["trackId": id, "like": like])
-        guard resp.code == 200 else {
-            throw NeteaseAPIError.business(code: resp.code, message: String(localized: "操作失败，专辑下架或版权锁定"))
+        do {
+            let resp = try await weapi(CodeOnly.self, "/radio/like?alg=itembased&trackId=\(id)&time=3",
+                                       ["trackId": id, "like": like])
+            guard resp.code == 200 else {
+                throw NeteaseAPIError.business(code: resp.code, message: String(localized: "操作失败，专辑下架或版权锁定"))
+            }
+        } catch NeteaseAPIError.business(let code, let message) {
+            throw NeteaseAPIError.business(code: code, message: message ?? String(localized: "操作失败，专辑下架或版权锁定"))
         }
+        APICache.shared.invalidate(prefix: "playlist:")
     }
 
     struct SublistResponse<Item: Decodable>: Decodable {
@@ -175,8 +182,10 @@ enum NeteaseAPI {
     }
 
     static func personalizedPlaylists(limit: Int = 30) async throws -> [PlaylistSummary] {
-        try await weapi(PersonalizedResponse.self, "/personalized/playlist",
-                        ["limit": limit, "total": true, "n": 1000]).result
+        try await APICache.shared.cached("personalizedPlaylists:\(limit)", ttl: 180) {
+            try await weapi(PersonalizedResponse.self, "/personalized/playlist",
+                            ["limit": limit, "total": true, "n": 1000]).result
+        }
     }
 
     struct RecommendResourceResponse: Decodable {
@@ -185,7 +194,9 @@ enum NeteaseAPI {
 
     /// Logged-in daily recommended playlists.
     static func recommendResource() async throws -> [PlaylistSummary] {
-        try await weapi(RecommendResourceResponse.self, "/v1/discovery/recommend/resource").recommend
+        try await APICache.shared.cached("recommendResource", ttl: 180, userScoped: true) {
+            try await weapi(RecommendResourceResponse.self, "/v1/discovery/recommend/resource").recommend
+        }
     }
 
     struct RecommendSongsResponse: Decodable {
@@ -198,8 +209,10 @@ enum NeteaseAPI {
     }
 
     static func dailyRecommendSongs() async throws -> [Track] {
-        let resp = try await weapi(RecommendSongsResponse.self, "/v3/discovery/recommend/songs")
-        return resp.data?.dailySongs ?? []
+        try await APICache.shared.cached("dailyRecommendSongs", ttl: 180, userScoped: true) {
+            let resp = try await weapi(RecommendSongsResponse.self, "/v3/discovery/recommend/songs")
+            return resp.data?.dailySongs ?? []
+        }
     }
 
     struct PlaylistDetailResponse: Decodable {
@@ -208,8 +221,10 @@ enum NeteaseAPI {
     }
 
     static func playlistDetail(id: Int) async throws -> PlaylistDetailResponse {
-        try await weapi(PlaylistDetailResponse.self, "/v6/playlist/detail",
-                        ["id": id, "n": 100_000, "s": 8])
+        try await APICache.shared.cached("playlist:\(id)", ttl: 90, userScoped: true) {
+            try await weapi(PlaylistDetailResponse.self, "/v6/playlist/detail",
+                            ["id": id, "n": 100_000, "s": 8])
+        }
     }
 
     struct PlaylistBrief: Decodable {
@@ -225,7 +240,9 @@ enum NeteaseAPI {
     /// Lightweight name + cover fetch (used for the personalized radar playlists,
     /// whose title/artwork are generated per account).
     static func playlistBrief(id: Int) async throws -> PlaylistBrief.Body {
-        try await weapi(PlaylistBrief.self, "/v6/playlist/detail", ["id": id, "n": 1, "s": 0]).playlist
+        try await APICache.shared.cached("playlistBrief:\(id)", ttl: 300, userScoped: true) {
+            try await weapi(PlaylistBrief.self, "/v6/playlist/detail", ["id": id, "n": 1, "s": 0]).playlist
+        }
     }
 
     struct SongDetailResponse: Decodable {
@@ -235,8 +252,11 @@ enum NeteaseAPI {
 
     static func songDetails(ids: [Int]) async throws -> SongDetailResponse {
         guard !ids.isEmpty else { return SongDetailResponse(songs: [], privileges: []) }
-        let c = "[" + ids.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
-        return try await weapi(SongDetailResponse.self, "/v3/song/detail", ["c": c])
+        let key = "songDetails:" + ids.map(String.init).joined(separator: ",")
+        return try await APICache.shared.cached(key, ttl: 300) {
+            let c = "[" + ids.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
+            return try await weapi(SongDetailResponse.self, "/v3/song/detail", ["c": c])
+        }
     }
 
     struct TopPlaylistResponse: Decodable {
@@ -247,8 +267,11 @@ enum NeteaseAPI {
 
     static func topPlaylists(category: String, order: String = "hot",
                              limit: Int = 50, offset: Int = 0) async throws -> TopPlaylistResponse {
-        try await weapi(TopPlaylistResponse.self, "/playlist/list",
-                        ["cat": category, "order": order, "limit": limit, "offset": offset, "total": true])
+        let key = "topPlaylists:\(category):\(order):\(limit):\(offset)"
+        return try await APICache.shared.cached(key, ttl: 180) {
+            try await weapi(TopPlaylistResponse.self, "/playlist/list",
+                            ["cat": category, "order": order, "limit": limit, "offset": offset, "total": true])
+        }
     }
 
     struct HighQualityResponse: Decodable {
@@ -259,8 +282,11 @@ enum NeteaseAPI {
 
     static func highQualityPlaylists(category: String = "全部", limit: Int = 50,
                                      before: Int = 0) async throws -> HighQualityResponse {
-        try await weapi(HighQualityResponse.self, "/playlist/highquality/list",
-                        ["cat": category, "limit": limit, "lasttime": before, "total": true])
+        let key = "highQuality:\(category):\(limit):\(before)"
+        return try await APICache.shared.cached(key, ttl: 180) {
+            try await weapi(HighQualityResponse.self, "/playlist/highquality/list",
+                            ["cat": category, "limit": limit, "lasttime": before, "total": true])
+        }
     }
 
     struct ToplistResponse: Decodable {
@@ -268,7 +294,9 @@ enum NeteaseAPI {
     }
 
     static func toplists() async throws -> [ToplistItem] {
-        try await eapi(ToplistResponse.self, "/toplist").list
+        try await APICache.shared.cached("toplists", ttl: 300) {
+            try await eapi(ToplistResponse.self, "/toplist").list
+        }
     }
 
     struct PlaylistCreateResponse: Decodable {
@@ -278,16 +306,22 @@ enum NeteaseAPI {
 
     @discardableResult
     static func createPlaylist(name: String, isPrivate: Bool) async throws -> Int? {
-        try await weapi(PlaylistCreateResponse.self, "/playlist/create",
-                        ["name": name, "privacy": isPrivate ? 10 : 0, "type": "NORMAL"]).id
+        let id = try await weapi(PlaylistCreateResponse.self, "/playlist/create",
+                                 ["name": name, "privacy": isPrivate ? 10 : 0, "type": "NORMAL"]).id
+        APICache.shared.invalidate(prefix: "userPlaylists:")
+        return id
     }
 
     static func deletePlaylist(id: Int) async throws {
         _ = try await weapi(CodeOnly.self, "/playlist/remove", ["ids": "[\(id)]"])
+        APICache.shared.invalidate(key: "playlist:\(id)")
+        APICache.shared.invalidate(prefix: "userPlaylists:")
     }
 
     static func subscribePlaylist(id: Int, subscribe: Bool) async throws {
         _ = try await weapi(CodeOnly.self, "/playlist/\(subscribe ? "subscribe" : "unsubscribe")", ["id": id])
+        APICache.shared.invalidate(key: "playlist:\(id)")
+        APICache.shared.invalidate(prefix: "userPlaylists:")
     }
 
     struct ManipulateResponse: Decodable {
@@ -305,10 +339,14 @@ enum NeteaseAPI {
                 let doubled = "[" + (trackIDs + trackIDs).map(String.init).joined(separator: ",") + "]"
                 _ = try await client.weapi("/playlist/manipulate/tracks",
                                            ["op": op, "pid": playlistID, "trackIds": doubled, "imme": "true"])
+                APICache.shared.invalidate(key: "playlist:\(playlistID)")
+                APICache.shared.invalidate(prefix: "userPlaylists:")
                 return
             }
             throw NeteaseAPIError.business(code: code, message: obj["message"] as? String)
         }
+        APICache.shared.invalidate(key: "playlist:\(playlistID)")
+        APICache.shared.invalidate(prefix: "userPlaylists:")
     }
 
     struct IntelligenceResponse: Decodable {
@@ -334,16 +372,33 @@ enum NeteaseAPI {
         let data: [SongURLData]
     }
 
-    static func songURL(ids: [Int], level: String) async throws -> [SongURLData] {
+    static func songURL(ids: [Int], level: String, forceRefresh: Bool = false) async throws -> [SongURLData] {
         let idString = "[" + ids.map(String.init).joined(separator: ",") + "]"
-        var payload: [String: Any] = ["ids": idString, "level": level, "encodeType": "flac"]
-        if level == "sky" { payload["immerseType"] = "c51" }
-        return try await eapi(SongURLResponse.self, "/song/enhance/player/url/v1", payload).data
+        let key = ids.count == 1
+            ? "songURL:\(ids[0]):\(level)"
+            : "songURL:batch:\(idString):\(level)"
+        return try await APICache.shared.cached(
+            key,
+            ttl: 600,
+            userScoped: true,
+            forceRefresh: forceRefresh,
+            shouldCache: { items in items.contains { $0.url != nil } }
+        ) {
+            var payload: [String: Any] = ["ids": idString, "level": level, "encodeType": "flac"]
+            if level == "sky" { payload["immerseType"] = "c51" }
+            return try await eapi(SongURLResponse.self, "/song/enhance/player/url/v1", payload).data
+        }
+    }
+
+    static func invalidateSongURLCache(id: Int) {
+        APICache.shared.invalidate(prefix: "songURL:\(id):")
     }
 
     static func lyric(id: Int) async throws -> LyricResponse {
-        try await weapi(LyricResponse.self, "/song/lyric",
-                        ["id": id, "lv": -1, "kv": -1, "tv": -1, "rv": -1])
+        try await APICache.shared.cached("lyric:\(id)", ttl: 3600) {
+            try await weapi(LyricResponse.self, "/song/lyric",
+                            ["id": id, "lv": -1, "kv": -1, "tv": -1, "rv": -1])
+        }
     }
 
     struct FMResponse: Decodable {
@@ -371,7 +426,9 @@ enum NeteaseAPI {
     // MARK: - Albums
 
     static func album(id: Int) async throws -> AlbumDetailResponse {
-        try await weapi(AlbumDetailResponse.self, "/v1/album/\(id)")
+        try await APICache.shared.cached("album:\(id)", ttl: 300) {
+            try await weapi(AlbumDetailResponse.self, "/v1/album/\(id)")
+        }
     }
 
     struct NewAlbumsResponse: Decodable {
@@ -379,8 +436,10 @@ enum NeteaseAPI {
     }
 
     static func newAlbums(area: String = "ALL", limit: Int = 30, offset: Int = 0) async throws -> [AlbumSummary] {
-        try await weapi(NewAlbumsResponse.self, "/album/new",
-                        ["area": area, "limit": limit, "offset": offset, "total": true]).albums
+        try await APICache.shared.cached("newAlbums:\(area):\(limit):\(offset)", ttl: 180) {
+            try await weapi(NewAlbumsResponse.self, "/album/new",
+                            ["area": area, "limit": limit, "offset": offset, "total": true]).albums
+        }
     }
 
     struct AlbumDynamicResponse: Decodable {
@@ -394,6 +453,7 @@ enum NeteaseAPI {
 
     static func subscribeAlbum(id: Int, subscribe: Bool) async throws {
         _ = try await weapi(CodeOnly.self, "/album/\(subscribe ? "sub" : "unsub")", ["id": id])
+        APICache.shared.invalidate(key: "album:\(id)")
     }
 
     // MARK: - Artists
@@ -404,7 +464,9 @@ enum NeteaseAPI {
     }
 
     static func artist(id: Int) async throws -> ArtistResponse {
-        try await weapi(ArtistResponse.self, "/v1/artist/\(id)")
+        try await APICache.shared.cached("artist:\(id)", ttl: 300, userScoped: true) {
+            try await weapi(ArtistResponse.self, "/v1/artist/\(id)")
+        }
     }
 
     struct ArtistAlbumsResponse: Decodable {
@@ -413,13 +475,16 @@ enum NeteaseAPI {
     }
 
     static func artistAlbums(id: Int, limit: Int = 100, offset: Int = 0) async throws -> ArtistAlbumsResponse {
-        try await weapi(ArtistAlbumsResponse.self, "/artist/albums/\(id)",
-                        ["limit": limit, "offset": offset, "total": true])
+        try await APICache.shared.cached("artistAlbums:\(id):\(limit):\(offset)", ttl: 300) {
+            try await weapi(ArtistAlbumsResponse.self, "/artist/albums/\(id)",
+                            ["limit": limit, "offset": offset, "total": true])
+        }
     }
 
     static func subscribeArtist(id: Int, subscribe: Bool) async throws {
         _ = try await weapi(CodeOnly.self, "/artist/\(subscribe ? "sub" : "unsub")",
                             ["artistId": id, "artistIds": "[\(id)]"])
+        APICache.shared.invalidate(key: "artist:\(id)")
     }
 
     struct ToplistArtistResponse: Decodable {
@@ -431,8 +496,10 @@ enum NeteaseAPI {
     }
 
     static func topArtists(limit: Int = 100) async throws -> [ArtistSummary] {
-        try await weapi(ToplistArtistResponse.self, "/toplist/artist",
-                        ["type": 1, "limit": limit, "offset": 0, "total": true]).list.artists
+        try await APICache.shared.cached("topArtists:\(limit)", ttl: 300) {
+            try await weapi(ToplistArtistResponse.self, "/toplist/artist",
+                            ["type": 1, "limit": limit, "offset": 0, "total": true]).list.artists
+        }
     }
 
     struct SimiArtistResponse: Decodable {
@@ -440,7 +507,9 @@ enum NeteaseAPI {
     }
 
     static func similarArtists(id: Int) async throws -> [ArtistSummary] {
-        try await weapi(SimiArtistResponse.self, "/discovery/simiArtist", ["artistid": id]).artists
+        try await APICache.shared.cached("similarArtists:\(id)", ttl: 300, userScoped: true) {
+            try await weapi(SimiArtistResponse.self, "/discovery/simiArtist", ["artistid": id]).artists
+        }
     }
 
     // MARK: - Search
@@ -469,11 +538,14 @@ enum NeteaseAPI {
 
     static func search(_ keywords: String, type: SearchType,
                        limit: Int = 30, offset: Int = 0) async throws -> SearchResult {
-        let resp = try await eapi(SearchResponse.self, "/cloudsearch/pc",
-                                  ["s": keywords, "type": type.rawValue,
-                                   "limit": limit, "offset": offset, "total": true])
-        return resp.result ?? SearchResult(songs: nil, albums: nil, artists: nil, playlists: nil,
-                                           songCount: nil, albumCount: nil, artistCount: nil, playlistCount: nil)
+        let key = "search:\(type.rawValue):\(limit):\(offset):\(keywords)"
+        return try await APICache.shared.cached(key, ttl: 120) {
+            let resp = try await eapi(SearchResponse.self, "/cloudsearch/pc",
+                                      ["s": keywords, "type": type.rawValue,
+                                       "limit": limit, "offset": offset, "total": true])
+            return resp.result ?? SearchResult(songs: nil, albums: nil, artists: nil, playlists: nil,
+                                               songCount: nil, albumCount: nil, artistCount: nil, playlistCount: nil)
+        }
     }
 
     struct SearchSuggestResponse: Decodable {
@@ -488,7 +560,9 @@ enum NeteaseAPI {
     }
 
     static func searchSuggest(_ keywords: String) async throws -> SearchSuggestResponse.Body? {
-        try await weapi(SearchSuggestResponse.self, "/search/suggest/web", ["s": keywords]).result
+        try await APICache.shared.cached("searchSuggest:\(keywords)", ttl: 120, coalesce: false) {
+            try await weapi(SearchSuggestResponse.self, "/search/suggest/web", ["s": keywords]).result
+        }
     }
 
     struct SearchDefaultResponse: Decodable {
@@ -501,7 +575,17 @@ enum NeteaseAPI {
     }
 
     static func searchDefaultKeyword() async throws -> String? {
-        try await eapi(SearchDefaultResponse.self, "/search/defaultkeyword/get").data?.showKeyword
+        try await APICache.shared.cached("searchDefaultKeyword", ttl: 600) {
+            try await eapi(SearchDefaultResponse.self, "/search/defaultkeyword/get").data?.showKeyword
+        }
+    }
+
+    static func invalidateAccountCache() {
+        APICache.shared.invalidateUserScoped()
+    }
+
+    static func clearCache() {
+        APICache.shared.clearAll()
     }
 
     // MARK: - Personalized extras

@@ -49,7 +49,8 @@ struct ClassicHomeView: View {
             HStack(spacing: 16) {
                 ForEach(0..<3, id: \.self) { _ in
                     ClassicSkeletonView(cornerRadius: ClassicTheme.Radius.large)
-                        .frame(width: 230, height: 132)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 166)
                 }
             }
             ClassicSkeletonShelf()
@@ -88,7 +89,7 @@ struct ClassicHomeView: View {
             }
 
             if !model.toplists.isEmpty {
-                ClassicShelf(title: "排行榜", seeAll: nil) {
+                ClassicShelf(title: "排行榜", destination: .toplists) {
                     ForEach(model.toplists) { toplist in
                         NavigationLink(value: Destination.playlist(toplist.id)) {
                             toplistCard(toplist)
@@ -122,13 +123,8 @@ struct ClassicHomeView: View {
 
     // MARK: - Feature cards
 
-    @ViewBuilder
     private var featureCards: some View {
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: 12) { featureCardRow }
-        } else {
-            featureCardRow
-        }
+        featureCardRow
     }
 
     private var featureCardRow: some View {
@@ -182,10 +178,12 @@ struct ClassicHomeView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .frame(maxWidth: 460)
+                    Spacer(minLength: 0)
                 }
             }
             .padding(.horizontal, ClassicTheme.Layout.contentInset)
-            .padding(.vertical, 6)
+            .padding(.vertical, 10)
     }
 
     private func startHeartbeatMode() {
@@ -290,6 +288,7 @@ struct ClassicHomeView: View {
                     tracks = full.songs
                 }
             }
+            guard !tracks.isEmpty else { return }
             player.play(tracks: tracks, source: .playlist(id))
         }
     }
@@ -307,73 +306,130 @@ struct ClassicFeatureCard: View {
     var showsDate = false
 
     @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                Group {
-                    if showsDate {
-                        VStack(spacing: 1) {
-                            Text("今日").font(.system(size: 9, weight: .medium))
-                            Text("\(Calendar.current.component(.day, from: .now))")
-                                .font(.system(size: 22, weight: .semibold, design: .rounded))
+        let radius: CGFloat = 22
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let isDark = colorScheme == .dark
+
+        ZStack {
+            // 1. Deterministic crystalline surface (avoids macOS 26/27 CABackdropLayer /
+            // vibrantColorMatrix active-vs-inactive & multi-display compositing shifts
+            // while keeping the exact clean translucent look of the secondary display).
+            shape
+                .fill(
+                    LinearGradient(
+                        stops: isDark
+                            ? [
+                                .init(color: Color(white: 0.165), location: 0.0),
+                                .init(color: Color(white: 0.125), location: 1.0),
+                            ]
+                            : [
+                                .init(color: Color.white, location: 0.0),
+                                .init(color: Color(white: 0.99), location: 1.0),
+                            ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .allowsHitTesting(false)
+
+            // 2. Soft tinted card gradient
+            LinearGradient(
+                colors: [
+                    gradient[0].opacity(isDark ? 0.24 : 0.12),
+                    gradient[1].opacity(isHovering ? (isDark ? 0.36 : 0.22) : (isDark ? 0.28 : 0.16)),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .clipShape(shape)
+            .allowsHitTesting(false)
+
+            // 3. Subtle diagonal specular catch-light (zero backdrop dependency)
+            LinearGradient(
+                stops: [
+                    .init(color: .white.opacity(isDark ? 0.055 : 0.36), location: 0.0),
+                    .init(color: .white.opacity(isDark ? 0.015 : 0.10), location: 0.28),
+                    .init(color: .clear, location: 0.56),
+                    .init(color: .white.opacity(isDark ? 0.025 : 0.14), location: 1.0),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .clipShape(shape)
+            .allowsHitTesting(false)
+
+            // 4. Razor-sharp foreground content
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
+                    Group {
+                        if showsDate {
+                            VStack(spacing: 1) {
+                                Text("今日").font(.system(size: 9, weight: .medium))
+                                Text("\(Calendar.current.component(.day, from: .now))")
+                                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                            }
+                        } else {
+                            Image(systemName: icon)
+                                .font(.system(size: 25, weight: .medium))
                         }
+                    }
+                    .foregroundStyle(gradient[0])
+                    .frame(width: 46, height: 46)
+                    .background(
+                        isDark ? Color(white: 0.18).opacity(0.68) : Color.white.opacity(0.76),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
+                    Spacer()
+                    if let coverURL {
+                        CachedAsyncImage(url: coverURL)
+                            .frame(width: 64, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .rotationEffect(.degrees(isHovering && !reduceMotion ? 0 : 7))
+                            .shadow(color: .black.opacity(0.14), radius: 6, y: 3)
+                            .accessibilityHidden(true)
                     } else {
-                        Image(systemName: icon)
-                            .font(.system(size: 25, weight: .medium))
+                        Image(systemName: showsDate ? "calendar" : icon)
+                            .font(.system(size: 64, weight: .ultraLight))
+                            .foregroundStyle(gradient[1].opacity(isHovering ? 0.24 : 0.14))
+                            .rotationEffect(.degrees(isHovering && !reduceMotion ? -8 : 0))
+                            .accessibilityHidden(true)
                     }
                 }
-                .foregroundStyle(gradient[0])
-                .frame(width: 46, height: 46)
-                .background(.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
-                Spacer()
-                if let coverURL {
-                    CachedAsyncImage(url: coverURL)
-                        .frame(width: 64, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .rotationEffect(.degrees(isHovering && !reduceMotion ? 0 : 7))
-                        .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
-                        .accessibilityHidden(true)
-                } else {
-                    Image(systemName: showsDate ? "calendar" : icon)
-                        .font(.system(size: 64, weight: .ultraLight))
-                        .foregroundStyle(gradient[1].opacity(isHovering ? 0.22 : 0.12))
-                        .rotationEffect(.degrees(isHovering && !reduceMotion ? -8 : 0))
-                        .accessibilityHidden(true)
+                Spacer(minLength: 12)
+                HStack(alignment: .bottom, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(title)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(isHovering ? 0.85 : 0.4))
+                        .offset(x: isHovering && !reduceMotion ? 2 : 0,
+                                y: isHovering && !reduceMotion ? -2 : 0)
                 }
             }
-            Spacer(minLength: 12)
-            HStack(alignment: .bottom, spacing: 8) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary.opacity(isHovering ? 0.85 : 0.4))
-                    .offset(x: isHovering && !reduceMotion ? 2 : 0,
-                            y: isHovering && !reduceMotion ? -2 : 0)
-            }
+            .padding(20)
         }
-        .padding(20)
         .frame(maxWidth: .infinity)
         .frame(height: 166)
-        .background {
-            LinearGradient(colors: [gradient[0].opacity(0.15), gradient[1].opacity(isHovering ? 0.28 : 0.2)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 22))
-        .classicCompatGlass(interactive: true, in: RoundedRectangle(cornerRadius: 22))
-        .shadow(color: gradient[0].opacity(isHovering ? 0.13 : 0.03), radius: isHovering ? 10 : 3, y: 4)
+        .clipShape(shape)
+        .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
+        .overlay(
+            shape.strokeBorder(gradient[0].opacity(isHovering ? 0.26 : 0.12), lineWidth: 0.75)
+        )
+        .shadow(color: gradient[0].opacity(isHovering ? 0.14 : 0.04), radius: isHovering ? 12 : 4, y: 4)
         .offset(y: isHovering && !reduceMotion ? -3 : 0)
-        .contentShape(RoundedRectangle(cornerRadius: 22))
+        .contentShape(shape)
         .onHover { isHovering = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isHovering)
     }

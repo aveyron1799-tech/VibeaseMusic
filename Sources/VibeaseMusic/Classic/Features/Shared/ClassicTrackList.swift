@@ -22,12 +22,13 @@ struct ClassicTrackRow: View {
     /// Set when the row lives inside a user's own playlist (enables 删除).
     var removableFromPlaylistID: Int?
     var onRemoved: (() -> Void)?
+    var onAddToPlaylist: ((Track) -> Void)?
     let onPlay: () -> Void
 
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
     @State private var isHovering = false
-    @State private var showAddToPlaylist = false
+    @State private var isHoveringAlbum = false
 
     private var isCurrent: Bool { player.currentTrack?.id == track.id }
     private var isPlayable: Bool { playability == .playable }
@@ -69,10 +70,12 @@ struct ClassicTrackRow: View {
                 NavigationLink(value: Destination.album(track.album.id)) {
                     Text(track.album.name)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isHoveringAlbum ? .primary : .secondary)
+                        .underline(isHoveringAlbum)
                         .lineLimit(1)
                 }
                 .buttonStyle(.plain)
+                .onHover { isHoveringAlbum = $0 }
                 .frame(maxWidth: 220, alignment: .leading)
             }
 
@@ -111,9 +114,6 @@ struct ClassicTrackRow: View {
             if isPlayable { onPlay() }
         }
         .contextMenu { contextMenuItems }
-        .sheet(isPresented: $showAddToPlaylist) {
-            ClassicAddToPlaylistSheet(track: track)
-        }
     }
 
     @ViewBuilder
@@ -149,8 +149,10 @@ struct ClassicTrackRow: View {
             }
             .buttonStyle(.classicPressable)
             .opacity(liked || isHovering ? 1 : 0)
+            .allowsHitTesting(liked || isHovering)
+            .accessibilityHidden(!(liked || isHovering))
 
-            Text(Formatters.duration(track.duration))
+            Text(track.durationText)
                 .font(.system(size: 11.5).monospacedDigit())
                 .foregroundStyle(.tertiary)
                 .frame(width: 36, alignment: .trailing)
@@ -168,8 +170,10 @@ struct ClassicTrackRow: View {
         Button(liked ? String(localized: "从「我喜欢」中移除") : String(localized: "添加到「我喜欢」")) {
             Task { await account.toggleLike(trackID: track.id) }
         }
-        Button("收藏到歌单…") {
-            showAddToPlaylist = true
+        if let onAddToPlaylist {
+            Button("收藏到歌单…") {
+                onAddToPlaylist(track)
+            }
         }
         if let pid = removableFromPlaylistID {
             Button("从歌单中删除", role: .destructive) {
@@ -240,22 +244,55 @@ struct ClassicTrackListView: View {
 
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
+    @State private var addToPlaylistTrack: Track?
 
     var body: some View {
+        let entries = tracks.enumerated().map { (key: "\($0.offset)-\($0.element.id)", index: $0.offset, track: $0.element) }
         LazyVStack(spacing: 1) {
-            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+            if style == .full, !tracks.isEmpty {
+                columnHeader
+            }
+            ForEach(entries, id: \.key) { entry in
+                let track = entry.track
                 ClassicTrackRow(
                     track: track,
-                    index: style == .albumTrack ? (track.trackNo > 0 ? track.trackNo : index + 1) : index + 1,
+                    index: style == .albumTrack ? (track.trackNo > 0 ? track.trackNo : entry.index + 1) : entry.index + 1,
                     style: style,
                     playability: playability(of: track),
                     removableFromPlaylistID: removableFromPlaylistID,
-                    onRemoved: { onRemoved?(track) }
+                    onRemoved: { onRemoved?(track) },
+                    onAddToPlaylist: { addToPlaylistTrack = $0 }
                 ) {
                     player.play(tracks: playableTracks, source: source, startAt: track)
                 }
             }
         }
+        .sheet(item: $addToPlaylistTrack) { track in
+            ClassicAddToPlaylistSheet(track: track)
+        }
+    }
+
+    private var columnHeader: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 12) {
+                Text("#")
+                    .frame(width: 28)
+                Text("标题")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("专辑")
+                    .frame(maxWidth: 220, alignment: .leading)
+                Text("时长")
+                    .frame(width: 58, alignment: .trailing)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.tertiary)
+            .padding(.horizontal, 10)
+            Rectangle()
+                .fill(.primary.opacity(0.06))
+                .frame(height: 0.5)
+                .padding(.horizontal, 10)
+        }
+        .padding(.bottom, 4)
     }
 
     private var playableTracks: [Track] {
@@ -277,98 +314,11 @@ struct ClassicTrackListView: View {
 
 struct ClassicAddToPlaylistSheet: View {
     let track: Track
-
-    @Environment(AccountStore.self) private var account
     @Environment(\.dismiss) private var dismiss
-    @State private var newName = ""
-    @State private var creating = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("收藏到歌单")
-                .font(.headline)
-                .padding(16)
-            Divider().opacity(0.4)
-            if account.createdPlaylists.isEmpty {
-                ClassicEmptyStateView(icon: "music.note.list", title: "还没有创建歌单")
-                    .frame(height: 200)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 1) {
-                        ForEach(account.createdPlaylists) { playlist in
-                            Button {
-                                add(to: playlist)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(80), animated: false)
-                                        .frame(width: 36, height: 36)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(playlist.name)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Text("\(playlist.trackCount) 首")
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.classicInteractiveRow)
-                        }
-                    }
-                    .padding(8)
-                }
-                .classicHoverScrollIndicators()
-                .frame(height: 280)
-            }
-            Divider().opacity(0.4)
-            HStack {
-                TextField("新建歌单", text: $newName)
-                    .textFieldStyle(.roundedBorder)
-                Button("创建并收藏") {
-                    createAndAdd()
-                }
-                .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty || creating)
-            }
-            .padding(12)
-        }
-        .frame(width: 340)
-    }
-
-    private func add(to playlist: PlaylistSummary) {
-        Task {
-            do {
-                try await NeteaseAPI.playlistTracks(op: "add", playlistID: playlist.id, trackIDs: [track.id])
-                ToastCenter.shared.show(String(localized: "已收藏到「\(playlist.name)」"))
-                await account.refreshLibrary()
-                dismiss()
-            } catch {
-                ToastCenter.shared.show(error.localizedDescription)
-            }
-        }
-    }
-
-    private func createAndAdd() {
-        let name = newName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
-        creating = true
-        Task {
-            defer { creating = false }
-            do {
-                if let id = try await NeteaseAPI.createPlaylist(name: name, isPrivate: false) {
-                    try await NeteaseAPI.playlistTracks(op: "add", playlistID: id, trackIDs: [track.id])
-                    ToastCenter.shared.show(String(localized: "已收藏到「\(name)」"))
-                    await account.refreshLibrary()
-                    dismiss()
-                }
-            } catch {
-                ToastCenter.shared.show(error.localizedDescription)
-            }
+        ClassicAddToPlaylistPickerContent(track: track, isPopover: false) {
+            dismiss()
         }
     }
 }

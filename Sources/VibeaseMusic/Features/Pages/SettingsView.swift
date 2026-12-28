@@ -54,6 +54,10 @@ struct SettingsView: View {
                     SettingsRow("桌面歌词", note: "在屏幕上悬浮显示当前歌词，可拖动调整位置") {
                         SettingsToggle("桌面歌词", isOn: $settings.showDesktopLyrics)
                     }
+                    SettingsDivider()
+                    SettingsRow("菜单栏弥散渐变", note: "在菜单栏液态玻璃面板中叠加随封面变化的弥散光晕") {
+                        SettingsToggle("菜单栏弥散渐变", isOn: $settings.menuBarDiffusedGradient)
+                    }
                 }
 
                 SettingsSection("存储") {
@@ -85,7 +89,11 @@ struct SettingsView: View {
                             }
                         }
                     } else {
-                        SettingsRow("未登录") { EmptyView() }
+                        SettingsRow("未登录") {
+                            Text("在主窗口侧边栏底部扫码登录")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(Theme.ink.opacity(0.48))
+                        }
                     }
                 }
 
@@ -102,7 +110,8 @@ struct SettingsView: View {
         }
         .hoverScrollIndicators()
         .background { PaperBackground().ignoresSafeArea() }
-        .frame(width: 440, height: 480)
+        .background(WashiSettingsWindowReset())
+        .frame(width: 472, height: 620)
         .task { updateCacheSize() }
     }
 
@@ -132,14 +141,11 @@ struct SettingsView: View {
     }
 
     private func clearCache() {
-        let dir = cacheDirectory
-        DispatchQueue.global(qos: .utility).async {
-            try? FileManager.default.removeItem(at: dir)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            DispatchQueue.main.async {
-                cacheSize = String(localized: "0 字节")
-                ToastCenter.shared.show(String(localized: "缓存已清除"))
-            }
+        NeteaseAPI.clearCache()
+        Task {
+            await ImageCache.shared.clearAll()
+            cacheSize = String(localized: "0 字节")
+            ToastCenter.shared.show(String(localized: "缓存已清除"))
         }
     }
 }
@@ -235,4 +241,30 @@ private struct SettingsDivider: View {
             .frame(height: 0.75)
             .padding(.leading, 14)
     }
+}
+
+/// Restores opaque paper chrome on the shared Settings window when switching
+/// back from Classic's transparent Liquid Glass settings surface.
+private struct WashiSettingsWindowReset: NSViewRepresentable {
+    final class ViewHost: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+        func apply() {
+            guard let window else { return }
+            if window.styleMask.contains(.fullSizeContentView) {
+                window.styleMask.remove(.fullSizeContentView)
+            }
+            if !window.isOpaque { window.isOpaque = true }
+            if window.backgroundColor !== Theme.windowBackground {
+                window.backgroundColor = Theme.windowBackground
+            }
+            if window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = false }
+            if window.titlebarSeparatorStyle != .automatic { window.titlebarSeparatorStyle = .automatic }
+        }
+    }
+
+    func makeNSView(context: Context) -> ViewHost { ViewHost() }
+    func updateNSView(_ nsView: ViewHost, context: Context) { nsView.apply() }
 }

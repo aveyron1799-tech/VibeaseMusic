@@ -4,11 +4,21 @@ import SwiftUI
 struct ClassicPlayerBar: View {
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
+    @Environment(\.classicSidebarLeadingInset) private var sidebarLeadingInset
+    @Environment(\.classicSidebarResizing) private var isResizing
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
+        let radius = ClassicTheme.Layout.playerBarHeight / 2
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+
         GeometryReader { proxy in
-            let compact = proxy.size.width < 860
-            let sideWidth: CGFloat = compact ? 190 : 252
+            let compact = proxy.size.width < 840
+            // Keep at least ~240pt for the center scrubber even on 1020pt window + 280pt sidebar.
+            let maxSide = max(172, (proxy.size.width - 28 - 24 - 244) / 2)
+            let sideWidth = min(compact ? 216 : 280, maxSide)
             HStack(spacing: 12) {
                 songInfoSection
                     .frame(width: sideWidth, alignment: .leading)
@@ -20,11 +30,28 @@ struct ClassicPlayerBar: View {
             .padding(.horizontal, 14)
         }
         .frame(height: ClassicTheme.Layout.playerBarHeight)
-        .classicCompatGlass(interactive: true, in: Capsule())
-        .overlay(Capsule().strokeBorder(.primary.opacity(0.06), lineWidth: 0.5))
-        .padding(.horizontal, 16)
+        .background {
+            ClearLiquidGlassBacking(
+                cornerRadius: radius,
+                tint: isDark ? Color(white: 0.08).opacity(0.54) : Color.white.opacity(0.60)
+            )
+        }
+        .clipShape(shape)
+        .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
+        .background {
+            GlassPanelShadow(
+                cornerRadius: radius,
+                isVisible: true,
+                isDark: isDark,
+                radius: isDark ? 18 : 16,
+                yOffset: 6
+            )
+        }
+        .padding(.leading, sidebarLeadingInset > 0 ? sidebarLeadingInset + 14 : 16)
+        .padding(.trailing, 16)
         .padding(.bottom, 10)
         .background(alignment: .bottom) { bottomFade }
+        .animation(isResizing ? nil : .spring(response: 0.26, dampingFraction: 0.90), value: sidebarLeadingInset)
     }
 
     // MARK: - Left: artwork + titles + like
@@ -49,7 +76,10 @@ struct ClassicPlayerBar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let track = player.currentTrack {
-                ClassicLikeButton(trackID: track.id)
+                HStack(spacing: 2) {
+                    ClassicLikeButton(trackID: track.id)
+                    ClassicAddToPlaylistButton(track: track)
+                }
             }
         }
     }
@@ -71,6 +101,7 @@ struct ClassicPlayerBar: View {
                 .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
         }
         .buttonStyle(.classicPressable)
+        .disabled(!player.hasCurrentTrack)
         .help("打开播放页")
     }
 
@@ -94,13 +125,13 @@ struct ClassicPlayerBar: View {
                     .help("随机播放")
                 }
 
-                ClassicPlayerIconButton(icon: "backward.fill", size: 14, disabled: player.isFMMode) {
+                ClassicPlayerIconButton(icon: "backward.fill", size: 14, disabled: !player.hasCurrentTrack || player.isFMMode) {
                     player.previous()
                 }
 
                 playPauseButton
 
-                ClassicPlayerIconButton(icon: "forward.fill", size: 14) {
+                ClassicPlayerIconButton(icon: "forward.fill", size: 14, disabled: !player.hasCurrentTrack) {
                     player.next()
                 }
 
@@ -144,11 +175,13 @@ struct ClassicPlayerBar: View {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 12.5, weight: .bold))
                         .foregroundStyle(.white)
+                        .offset(x: player.isPlaying ? 0 : 1)
                         .contentTransition(.symbolEffect(.replace))
                 }
             }
         }
         .buttonStyle(.classicPressable)
+        .disabled(!player.hasCurrentTrack)
         .padding(.horizontal, 2)
     }
 
@@ -199,7 +232,7 @@ struct ClassicPlayerBar: View {
             startPoint: .top, endPoint: .bottom
         )
         .frame(height: 50)
-        .padding(.horizontal, -16)
+        .padding(.leading, sidebarLeadingInset)
         .allowsHitTesting(false)
     }
 }
@@ -309,7 +342,7 @@ struct ClassicScrubberLane: View {
                     .fill(.white)
                     .frame(width: thumbDiameter, height: thumbDiameter)
                     .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
-                    .offset(x: width * fraction - thumbDiameter / 2)
+                    .offset(x: min(max(0, width * fraction - thumbDiameter / 2), max(0, width - thumbDiameter)))
                     .opacity(isHovering || isDragging ? 1 : 0)
             }
             .frame(maxHeight: .infinity)
@@ -317,7 +350,7 @@ struct ClassicScrubberLane: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        guard player.duration > 0 else { return }
+                        guard player.duration > 0, width > 0 else { return }
                         isDragging = true
                         player.isScrubbing = true
                         dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
@@ -383,7 +416,6 @@ struct ClassicVolumeSlider: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        @Bindable var player = player
         GeometryReader { geo in
             let height = geo.size.height
             ZStack(alignment: .bottom) {
@@ -393,12 +425,18 @@ struct ClassicVolumeSlider: View {
                 Capsule()
                     .fill(ClassicTheme.accent)
                     .frame(width: 4, height: max(4, height * CGFloat(player.volume)))
+                Circle()
+                    .fill(.white)
+                    .frame(width: 10, height: 10)
+                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+                    .offset(y: -min(max(0, height * CGFloat(player.volume) - 5), max(0, height - 10)))
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard height > 0 else { return }
                         player.volume = Float(min(max(1 - value.location.y / height, 0), 1))
                     }
             )

@@ -53,10 +53,18 @@ struct LoginSheet: View {
             .foregroundStyle(Theme.ink.opacity(0.55))
             .animation(AppAnimation.quick, value: phase)
 
-            Button("取消") {
-                dismiss()
+            HStack(spacing: 10) {
+                if case .failed = phase {
+                    Button("重试") {
+                        startLogin()
+                    }
+                    .buttonStyle(.ink)
+                }
+                Button("取消") {
+                    dismiss()
+                }
+                .buttonStyle(.inkOutline)
             }
-            .buttonStyle(.inkOutline)
             .padding(.bottom, 24)
         }
         .frame(width: 340)
@@ -116,7 +124,9 @@ struct LoginSheet: View {
                         Text("已扫码")
                             .font(.serif(14, .bold))
                             .foregroundStyle(Theme.ink)
-                        Text("\(nickname)，请在手机上确认")
+                        Text(nickname.isEmpty
+                             ? String(localized: "请在手机上确认")
+                             : String(localized: "\(nickname)，请在手机上确认"))
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.ink.opacity(0.55))
                     default:

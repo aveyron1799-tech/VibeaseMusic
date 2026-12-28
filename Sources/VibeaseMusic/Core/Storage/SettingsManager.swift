@@ -83,6 +83,7 @@ final class SettingsManager {
         static let fmMode = "settings.fmMode"
         static let unblock = "settings.enableUnblock"
         static let desktopLyrics = "settings.showDesktopLyrics"
+        static let menuBarDiffusedGradient = "settings.menuBarDiffusedGradient"
     }
 
     var audioQuality: AudioQuality {
@@ -111,6 +112,11 @@ final class SettingsManager {
         didSet { UserDefaults.standard.set(showDesktopLyrics, forKey: Keys.desktopLyrics) }
     }
 
+    /// Album-artwork-driven diffused mesh gradient inside the Liquid Glass menu bar panel.
+    var menuBarDiffusedGradient: Bool {
+        didSet { UserDefaults.standard.set(menuBarDiffusedGradient, forKey: Keys.menuBarDiffusedGradient) }
+    }
+
     private init() {
         let defaults = UserDefaults.standard
         audioQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init) ?? .exhigh
@@ -119,5 +125,6 @@ final class SettingsManager {
         showLyricsTranslation = defaults.object(forKey: Keys.showTranslation) as? Bool ?? true
         enableUnblock = defaults.object(forKey: Keys.unblock) as? Bool ?? true
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
+        menuBarDiffusedGradient = defaults.object(forKey: Keys.menuBarDiffusedGradient) as? Bool ?? false
     }
 }

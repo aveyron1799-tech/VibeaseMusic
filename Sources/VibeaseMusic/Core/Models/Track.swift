@@ -54,8 +54,11 @@ struct Track: Codable, Hashable, Identifiable {
     let isCloud: Bool
     /// Some endpoints (cloudsearch, FM) embed the privilege in the track itself.
     let embeddedPrivilege: TrackPrivilege?
+    /// Precomputed once at decode time to avoid repeated array joins in scrolling lists.
+    let artistNames: String
+    /// Precomputed formatted duration string for list rows.
+    let durationText: String
 
-    var artistNames: String { artists.map(\.name).joined(separator: " / ") }
     var duration: TimeInterval { TimeInterval(durationMS) / 1000 }
     var subtitle: String? { transNames.first ?? alias.first }
 
@@ -72,13 +75,17 @@ struct Track: Codable, Hashable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         name = (try? c.decode(String.self, forKey: .name)) ?? ""
-        artists = (try? c.decode([ArtistRef].self, forKey: .ar))
+        let decodedArtists = (try? c.decode([ArtistRef].self, forKey: .ar))
             ?? (try? c.decode([ArtistRef].self, forKey: .artists)) ?? []
+        artists = decodedArtists
+        artistNames = decodedArtists.map(\.name).joined(separator: " / ")
         album = (try? c.decode(AlbumRef.self, forKey: .al))
             ?? (try? c.decode(AlbumRef.self, forKey: .album))
             ?? AlbumRef(id: 0, name: "", picUrl: nil)
-        durationMS = (try? c.decode(Int.self, forKey: .dt))
+        let decodedDurationMS = (try? c.decode(Int.self, forKey: .dt))
             ?? (try? c.decode(Int.self, forKey: .duration)) ?? 0
+        durationMS = decodedDurationMS
+        durationText = Formatters.duration(TimeInterval(decodedDurationMS) / 1000)
         alias = (try? c.decode([String].self, forKey: .alia))
             ?? (try? c.decode([String].self, forKey: .alias)) ?? []
         transNames = (try? c.decode([String].self, forKey: .tns)) ?? []

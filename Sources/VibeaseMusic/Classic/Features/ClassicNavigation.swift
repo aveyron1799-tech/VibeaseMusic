@@ -1,6 +1,21 @@
 // Classic theme: the original interface, kept intact alongside Washi.
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Leading safe-area inset reserved for the floating Clear Liquid Glass sidebar.
+    @Entry var classicSidebarLeadingInset: CGFloat = 0
+    /// True while the user is actively dragging the sidebar resize handle (disables spring lag).
+    @Entry var classicSidebarResizing: Bool = false
+}
+
+/// Preference allowing full-bleed dark-hero pages (e.g. Artist Detail, Personal FM)
+/// to suppress the light-mode top fog fade in `ClassicMainWindow`.
+struct ClassicSuppressTopFadeKey: PreferenceKey {
+    static var defaultValue: Bool { false }
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
 
 struct ClassicPlayerChromeModifier: ViewModifier {
     @Environment(PlayerService.self) private var player
@@ -35,7 +50,16 @@ struct ClassicPlayerChromeModifier: ViewModifier {
     }
 }
 
+struct ClassicSidebarContentInsetModifier: ViewModifier {
+    @Environment(\.classicSidebarLeadingInset) private var sidebarLeadingInset
+    @Environment(\.classicSidebarResizing) private var isResizing
 
+    func body(content: Content) -> some View {
+        content
+            .safeAreaPadding(.leading, sidebarLeadingInset)
+            .animation(isResizing ? nil : .spring(response: 0.26, dampingFraction: 0.90), value: sidebarLeadingInset)
+    }
+}
 
 /// Registers all shared navigation destinations on a stack.
 struct ClassicDestinationsModifier: ViewModifier {
@@ -59,11 +83,10 @@ struct ClassicDestinationsModifier: ViewModifier {
                     ClassicSearchView(query: query)
                 }
             }
+            .navigationBarBackButtonHidden(true)
+            .classicSidebarContentInset()
             .classicPlayerContentInset()
             .background(Color(nsColor: .windowBackgroundColor))
-            // Pushed pages are layered above the detail column's own overlay,
-            // so each one carries its chrome or the player bar disappears.
-            .classicPlayerChrome()
         }
     }
 }
@@ -71,6 +94,10 @@ struct ClassicDestinationsModifier: ViewModifier {
 extension View {
     func classicPlayerChrome() -> some View {
         modifier(ClassicPlayerChromeModifier())
+    }
+
+    func classicSidebarContentInset() -> some View {
+        modifier(ClassicSidebarContentInsetModifier())
     }
 
     func classicPlayerContentInset() -> some View {

@@ -137,6 +137,7 @@ struct AlbumSummary: Decodable, Hashable, Identifiable {
     let size: Int
     let subType: String?
     let alias: [String]
+    let publishYear: String
 
     private enum CodingKeys: String, CodingKey {
         case id, name, picUrl, cover, artist, artists, publishTime, size, subType, alia, alias
@@ -159,17 +160,18 @@ struct AlbumSummary: Decodable, Hashable, Identifiable {
         } else {
             artistName = ""
         }
-        publishTime = (try? c.decode(Int.self, forKey: .publishTime)) ?? 0
+        let decodedPublishTime = (try? c.decode(Int.self, forKey: .publishTime)) ?? 0
+        publishTime = decodedPublishTime
+        if decodedPublishTime > 0 {
+            let date = Date(timeIntervalSince1970: TimeInterval(decodedPublishTime) / 1000)
+            publishYear = String(Calendar.current.component(.year, from: date))
+        } else {
+            publishYear = ""
+        }
         size = (try? c.decode(Int.self, forKey: .size)) ?? 0
         subType = try? c.decode(String.self, forKey: .subType)
         alias = (try? c.decode([String].self, forKey: .alia))
             ?? (try? c.decode([String].self, forKey: .alias)) ?? []
-    }
-
-    var publishYear: String {
-        guard publishTime > 0 else { return "" }
-        let date = Date(timeIntervalSince1970: TimeInterval(publishTime) / 1000)
-        return String(Calendar.current.component(.year, from: date))
     }
 }
 
@@ -383,9 +385,15 @@ struct PlayRecordItem: Decodable, Hashable {
 // MARK: - Formatting helpers
 
 enum Formatters {
-    private static var usesChineseUnits: Bool {
+    private static let usesChineseUnits: Bool = {
         Locale.current.language.languageCode?.identifier == "zh"
-    }
+    }()
+    private static let dateFormatterLock = NSLock()
+    private static let dateFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt
+    }()
 
     static func playCount(_ count: Int) -> String {
         if usesChineseUnits {
@@ -411,8 +419,11 @@ enum Formatters {
     }
 
     static func duration(_ seconds: TimeInterval) -> String {
-        let total = Int(seconds.rounded())
-        return String(format: "%d:%02d", total / 60, total % 60)
+        guard seconds.isFinite else { return "0:00" }
+        let total = max(0, Int(seconds.rounded()))
+        let mins = total / 60
+        let secs = total % 60
+        return secs < 10 ? "\(mins):0\(secs)" : "\(mins):\(secs)"
     }
 
     static func longDuration(_ seconds: TimeInterval) -> String {
@@ -426,9 +437,10 @@ enum Formatters {
     static func date(fromMS ms: Int) -> String {
         guard ms > 0 else { return "" }
         let date = Date(timeIntervalSince1970: TimeInterval(ms) / 1000)
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        return fmt.string(from: date)
+        dateFormatterLock.lock()
+        let formatted = dateFormatter.string(from: date)
+        dateFormatterLock.unlock()
+        return formatted
     }
 }
 
@@ -436,8 +448,8 @@ extension String {
     /// NetEase image CDN resize convention: `<picUrl>?param=<W>y<H>`.
     /// Also upgrades `http:` to `https:`.
     func resizedImageURL(_ size: Int) -> URL? {
-        var s = replacingOccurrences(of: "http://", with: "https://")
-        s += s.contains("?") ? "&param=\(size)y\(size)" : "?param=\(size)y\(size)"
-        return URL(string: s)
+        let https = hasPrefix("http://") ? "https://" + dropFirst(7) : self
+        let sep = https.contains("?") ? "&" : "?"
+        return URL(string: "\(https)\(sep)param=\(size)y\(size)")
     }
 }

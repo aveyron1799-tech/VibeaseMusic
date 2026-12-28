@@ -49,11 +49,12 @@ struct ClassicArtistAlbumsView: View {
 
                     Picker("筛选", selection: $filter) {
                         ForEach(AlbumFilter.allCases) { item in
-                            Text(item.rawValue).tag(item)
+                            Text(LocalizedStringKey(item.rawValue)).tag(item)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .frame(width: 220)
+                    .labelsHidden()
+                    .fixedSize()
                 }
                 .padding(.horizontal, ClassicTheme.Layout.contentInset)
                 .padding(.top, 16)

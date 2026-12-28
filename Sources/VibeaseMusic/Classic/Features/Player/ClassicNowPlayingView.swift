@@ -4,6 +4,7 @@ import SwiftUI
 /// Immersive full-window now-playing page: artwork-tinted gradient backdrop,
 /// large artwork on the left, big synced lyrics on the right.
 struct ClassicNowPlayingView: View {
+    var isFullScreen: Bool = false
     let onNavigate: (Destination) -> Void
 
     @Environment(PlayerService.self) private var player
@@ -15,6 +16,7 @@ struct ClassicNowPlayingView: View {
     @State private var activeIndex: Int?
     @State private var isUserScrolling = false
     @State private var resumeTask: Task<Void, Never>?
+    @State private var showVolumePopover = false
 
     var body: some View {
         ZStack {
@@ -42,8 +44,9 @@ struct ClassicNowPlayingView: View {
                     .background(.white.opacity(0.12), in: Circle())
             }
             .buttonStyle(.classicPressable)
-            .padding(.top, 16)
-            .padding(.leading, 20)
+            .help("收起")
+            .padding(.top, isFullScreen ? 20 : 40)
+            .padding(.leading, 24)
         }
         .ignoresSafeArea()
         // Keep clicks from falling through to the views underneath (the
@@ -94,9 +97,15 @@ struct ClassicNowPlayingView: View {
             colors = .fallback
             return
         }
-        if let image = await ImageCache.shared.image(for: url) {
-            artworkImage = image
-            colors = ArtworkPalette.extract(from: image, cacheKey: urlString)
+        let image = await ImageCache.shared.image(for: url)
+        guard !Task.isCancelled else { return }
+        artworkImage = image
+        if let image {
+            let extracted = await ArtworkPalette.extractAsync(from: image, cacheKey: urlString)
+            guard !Task.isCancelled else { return }
+            colors = extracted
+        } else {
+            colors = .fallback
         }
     }
 
@@ -194,78 +203,134 @@ struct ClassicNowPlayingView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 22) {
-            if let track = player.currentTrack {
-                let liked = account.isLiked(track.id)
-                circleButton(
-                    icon: liked ? "heart.fill" : "heart",
-                    size: 15, tint: liked ? ClassicTheme.accent : nil
-                ) {
-                    Task { await account.toggleLike(trackID: track.id) }
+        VStack(spacing: 16) {
+            // Primary transport: Play/Pause centered with dedicated Shuffle & Repeat controls
+            HStack(spacing: 22) {
+                if player.isFMMode {
+                    circleButton(icon: "trash", size: 14) {
+                        player.fmTrash()
+                    }
+                    .help("不喜欢，换一首")
+                } else {
+                    circleButton(
+                        icon: "shuffle",
+                        size: 14,
+                        tint: player.shuffleEnabled ? ClassicTheme.accent : nil
+                    ) {
+                        player.toggleShuffle()
+                    }
+                    .help("随机播放")
                 }
-            }
 
-            if player.isFMMode {
-                circleButton(icon: "trash", size: 14) {
-                    player.fmTrash()
-                }
-            } else {
-                circleButton(icon: "backward.fill", size: 16) {
+                circleButton(icon: "backward.fill", size: 16, disabled: player.isFMMode) {
                     player.previous()
                 }
-            }
+                .help("上一首")
 
-            Button {
-                player.togglePlayPause()
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(.white)
-                        .frame(width: 58, height: 58)
-                        .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 21, weight: .bold))
-                        .foregroundStyle(.black.opacity(0.85))
-                        .contentTransition(.symbolEffect(.replace))
-                }
-            }
-            .buttonStyle(.classicPressable)
-
-            circleButton(icon: "forward.fill", size: 16) {
-                player.next()
-            }
-
-            if player.isFMMode {
-                Image(systemName: "wave.3.right.circle.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .frame(width: 40, height: 40)
-            } else {
-                circleButton(
-                    icon: player.shuffleEnabled ? "shuffle" : (player.repeatMode == .one ? "repeat.1" : "repeat"),
-                    size: 14,
-                    tint: player.shuffleEnabled || player.repeatMode != .off ? ClassicTheme.accent : nil
-                ) {
-                    if player.shuffleEnabled {
-                        player.toggleShuffle()
-                    } else {
-                        player.cycleRepeatMode()
+                Button {
+                    player.togglePlayPause()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(.white)
+                            .frame(width: 58, height: 58)
+                            .shadow(color: .black.opacity(0.3), radius: 12, y: 4)
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 21, weight: .bold))
+                            .foregroundStyle(.black.opacity(0.85))
+                            .offset(x: player.isPlaying ? 0 : 2)
+                            .contentTransition(.symbolEffect(.replace))
                     }
                 }
+                .buttonStyle(.classicPressable)
+                .help(player.isPlaying ? "暂停" : "播放")
+
+                circleButton(icon: "forward.fill", size: 16) {
+                    player.next()
+                }
+                .help("下一首")
+
+                if player.isFMMode {
+                    Image(systemName: "wave.3.right.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(ClassicTheme.accent.opacity(0.9))
+                        .frame(width: 40, height: 40)
+                        .help("私人漫游中")
+                } else {
+                    circleButton(
+                        icon: player.repeatMode == .one ? "repeat.1" : "repeat",
+                        size: 14,
+                        tint: player.repeatMode != .off ? ClassicTheme.accent : nil
+                    ) {
+                        player.cycleRepeatMode()
+                    }
+                    .help("循环模式")
+                }
+            }
+
+            // Secondary utilities: Like, Add to Playlist, Volume, Desktop Lyrics
+            HStack(spacing: 16) {
+                if let track = player.currentTrack {
+                    let liked = account.isLiked(track.id)
+                    circleButton(
+                        icon: liked ? "heart.fill" : "heart",
+                        size: 14,
+                        diameter: 36,
+                        tint: liked ? ClassicTheme.accent : nil
+                    ) {
+                        Task { await account.toggleLike(trackID: track.id) }
+                    }
+                    .help(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+
+                    ClassicAddToPlaylistButton(track: track, size: 14, isCircular: true, diameter: 36)
+                }
+
+                circleButton(icon: volumeIcon, size: 14, diameter: 36) {
+                    showVolumePopover.toggle()
+                }
+                .popover(isPresented: $showVolumePopover, arrowEdge: .top) {
+                    ClassicVolumeSlider()
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 10)
+                }
+                .help("音量")
+
+                circleButton(
+                    icon: "inset.filled.bottomthird.square",
+                    size: 14,
+                    diameter: 36,
+                    tint: settings.showDesktopLyrics ? ClassicTheme.accent : nil
+                ) {
+                    settings.showDesktopLyrics.toggle()
+                }
+                .help("桌面歌词")
             }
         }
     }
 
-    private func circleButton(icon: String, size: CGFloat,
-                              tint: Color? = nil, action: @escaping () -> Void) -> some View {
+    private var volumeIcon: String {
+        switch player.volume {
+        case 0: return "speaker.slash"
+        case ..<0.4: return "speaker.wave.1"
+        case ..<0.75: return "speaker.wave.2"
+        default: return "speaker.wave.3"
+        }
+    }
+
+    private func circleButton(icon: String, size: CGFloat, diameter: CGFloat = 40,
+                              tint: Color? = nil, disabled: Bool = false,
+                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: size, weight: .medium))
-                .foregroundStyle(tint ?? .white.opacity(0.8))
-                .frame(width: 40, height: 40)
+                .foregroundStyle(tint ?? .white.opacity(0.82))
+                .frame(width: diameter, height: diameter)
                 .background(.white.opacity(0.1), in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.classicPressable)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
     }
 
     // MARK: - Lyrics column
@@ -296,8 +361,12 @@ struct ClassicNowPlayingView: View {
                         startPoint: .top, endPoint: .bottom
                     )
                 )
-                .onChange(of: player.progress) {
-                    let index = lyrics.activeIndex(at: player.progress + 0.2)
+                .onAppear {
+                    activeIndex = player.activeLyricIndex
+                    if let activeIndex { proxy.scrollTo(activeIndex, anchor: .center) }
+                }
+                .onChange(of: player.activeLyricIndex) {
+                    let index = player.activeLyricIndex
                     guard index != activeIndex else { return }
                     activeIndex = index
                     guard !isUserScrolling, let index else { return }
@@ -368,7 +437,6 @@ struct ClassicNowPlayingView: View {
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .blur(radius: isActive ? 0 : 0.6)
         }
         .buttonStyle(.plain)
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: isActive)
@@ -405,7 +473,7 @@ struct ClassicNowPlayingScrubber: View {
                         .fill(.white)
                         .frame(width: thumbDiameter, height: thumbDiameter)
                         .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                        .offset(x: width * fraction - thumbDiameter / 2)
+                        .offset(x: min(max(0, width * fraction - thumbDiameter / 2), max(0, width - thumbDiameter)))
                         .opacity(isHovering || isDragging ? 1 : 0)
                 }
                 .frame(maxHeight: .infinity)
@@ -413,7 +481,7 @@ struct ClassicNowPlayingScrubber: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            guard player.duration > 0 else { return }
+                            guard player.duration > 0, width > 0 else { return }
                             isDragging = true
                             player.isScrubbing = true
                             dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
@@ -440,6 +508,12 @@ struct ClassicNowPlayingScrubber: View {
             }
             .font(.system(size: 10.5).monospacedDigit())
             .foregroundStyle(.white.opacity(0.55))
+        }
+        .onDisappear {
+            if isDragging {
+                isDragging = false
+                player.isScrubbing = false
+            }
         }
     }
 

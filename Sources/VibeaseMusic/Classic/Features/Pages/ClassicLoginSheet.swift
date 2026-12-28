@@ -67,7 +67,9 @@ struct ClassicLoginSheet: View {
                                 .foregroundStyle(.green)
                             Text("已扫码")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text("\(nickname)，请在手机上确认")
+                            Text(nickname.isEmpty
+                                 ? String(localized: "请在手机上确认")
+                                 : String(localized: "\(nickname)，请在手机上确认"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         default:
@@ -98,12 +100,22 @@ struct ClassicLoginSheet: View {
             .font(.system(size: 12))
             .foregroundStyle(.secondary)
 
-            Button("取消") {
-                dismiss()
+            HStack(spacing: 12) {
+                if case .failed = phase {
+                    Button("重试") {
+                        startLogin()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ClassicTheme.accent)
+                    .controlSize(.small)
+                }
+                Button("取消") {
+                    dismiss()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
-            .font(.system(size: 12.5))
-            .foregroundStyle(.secondary)
             .padding(.bottom, 20)
         }
         .frame(width: 320)

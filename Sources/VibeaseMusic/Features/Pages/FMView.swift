@@ -17,8 +17,8 @@ struct FMView: View {
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
-            .background { backdrop.frame(width: geometry.size.width, height: geometry.size.height).clipped() }
         }
+        .background { backdrop.ignoresSafeArea() }
         .navigationTitle("漫游")
         .toolbarBackgroundVisibility(.hidden, for: .automatic)
     }

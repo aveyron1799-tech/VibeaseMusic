@@ -1,7 +1,31 @@
 import SwiftUI
 
+struct OpenLoginAction: Equatable {
+    static let empty = OpenLoginAction(id: UUID(uuidString: "00000000-0000-0000-0000-000000000000")!) {}
+
+    let id: UUID
+    private let handler: () -> Void
+
+    init(id: UUID, _ handler: @escaping () -> Void) {
+        self.id = id
+        self.handler = handler
+    }
+
+    func callAsFunction() {
+        handler()
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
 extension EnvironmentValues {
-    @Entry var openLogin: () -> Void = {}
+    @Entry var openLogin = OpenLoginAction.empty
+    /// Leading safe-area inset reserved for the Washi sidebar overlay.
+    @Entry var washiSidebarLeadingInset: CGFloat = 0
+    /// True while the user is actively dragging the sidebar resize handle.
+    @Entry var washiSidebarResizing: Bool = false
 }
 
 struct PlayerChromeModifier: ViewModifier {
@@ -59,6 +83,17 @@ enum Destination: Hashable {
     case search(String)
 }
 
+struct WashiSidebarContentInsetModifier: ViewModifier {
+    @Environment(\.washiSidebarLeadingInset) private var sidebarLeadingInset
+    @Environment(\.washiSidebarResizing) private var isResizing
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaPadding(.leading, sidebarLeadingInset)
+            .animation(isResizing ? nil : .spring(response: 0.26, dampingFraction: 0.90), value: sidebarLeadingInset)
+    }
+}
+
 /// Registers all shared navigation destinations on a stack.
 struct DestinationsModifier: ViewModifier {
     func body(content: Content) -> some View {
@@ -81,11 +116,10 @@ struct DestinationsModifier: ViewModifier {
                     SearchView(query: query)
                 }
             }
+            .navigationBarBackButtonHidden(true)
+            .washiSidebarContentInset()
             .playerContentInset()
             .background { PaperBackground().ignoresSafeArea() }
-            // Pushed pages are layered above the detail column's own overlay,
-            // so each one carries its chrome or the player bar disappears.
-            .playerChrome()
         }
     }
 }
@@ -93,6 +127,10 @@ struct DestinationsModifier: ViewModifier {
 extension View {
     func playerChrome() -> some View {
         modifier(PlayerChromeModifier())
+    }
+
+    func washiSidebarContentInset() -> some View {
+        modifier(WashiSidebarContentInsetModifier())
     }
 
     func playerContentInset() -> some View {

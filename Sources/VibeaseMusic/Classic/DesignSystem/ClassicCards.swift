@@ -16,44 +16,25 @@ struct ClassicCoverCard: View {
     @State private var isHovering = false
 
     var body: some View {
-        Button(action: onOpen) {
-            VStack(alignment: .leading, spacing: 8) {
-                ZStack(alignment: .bottomLeading) {
-                    CachedAsyncImage(url: coverURL)
-                        .frame(width: size, height: size)
-                        .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.standard, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: ClassicTheme.Radius.standard, style: .continuous)
-                                .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
-                        )
-                    if playCount > 0 {
-                        ClassicPlayCountBadge(count: playCount)
-                            .padding(6)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    }
-                    if let onPlay {
-                        ClassicPlayOverlayButton(visible: isHovering, action: onPlay)
-                            .padding(8)
-                    }
-                }
-                .frame(width: size, height: size)
-
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .foregroundStyle(.primary)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .lineLimit(1)
-                        .foregroundStyle(.secondary)
-                }
+        ZStack(alignment: .topLeading) {
+            Button(action: onOpen) {
+                ClassicCoverCardBody(
+                    coverURL: coverURL,
+                    title: title,
+                    subtitle: subtitle,
+                    playCount: playCount,
+                    size: size
+                )
             }
-            .frame(width: size, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(.classicInteractiveCard)
+
+            if let onPlay {
+                ClassicPlayOverlayButton(visible: isHovering, action: onPlay)
+                    .padding(8)
+                    .frame(width: size, height: size, alignment: .bottomLeading)
+                    .zIndex(1)
+            }
         }
-        .buttonStyle(.classicInteractiveCard)
         .onHover { isHovering = $0 }
     }
 }
@@ -130,10 +111,9 @@ struct ClassicShelf<Content: View>: View {
     var spacing: CGFloat = 16
     @ViewBuilder var content: () -> Content
 
-    @State private var isHovering = false
-    @State private var pageRequest = 0
+    @State private var controller = ShelfScrollController()
 
-    private var contentHeight: CGFloat { ClassicTheme.Layout.cardSize + 60 }
+    private var contentHeight: CGFloat { ClassicTheme.Layout.cardSize + 68 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -155,26 +135,46 @@ struct ClassicShelf<Content: View>: View {
             }
             .padding(.horizontal, ClassicTheme.Layout.contentInset)
 
-            ShelfScrollView(contentHeight: contentHeight, pageRequest: pageRequest) {
+            ShelfScrollView(contentHeight: contentHeight, controller: controller) {
                 HStack(alignment: .top, spacing: spacing) {
                     Spacer().frame(width: ClassicTheme.Layout.contentInset - spacing)
                     content()
                     Spacer().frame(width: ClassicTheme.Layout.contentInset - spacing)
                 }
+                // Room for hover scale (1.02) and shadow without clipping at the top edge.
+                .padding(.top, 8)
             }
             .frame(height: contentHeight)
-            .overlay(alignment: .leading) { pagerButton(direction: -1) }
-            .overlay(alignment: .trailing) { pagerButton(direction: 1) }
-            .onHover { isHovering = $0 }
+            .overlay {
+                ClassicShelfPagerOverlay(controller: controller)
+            }
         }
     }
+}
 
-    private func pagerButton(direction: Int) -> some View {
-        Button {
-            pageRequest += direction
+private struct ClassicShelfPagerOverlay: View {
+    let controller: ShelfScrollController
+    @State private var isHovering = false
+
+    var body: some View {
+        HStack {
+            pagerButton(direction: -1, available: controller.canScrollLeft)
+            Spacer()
+            pagerButton(direction: 1, available: controller.canScrollRight)
+        }
+        .padding(.bottom, 50)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onHover { isHovering = $0 }
+    }
+
+    private func pagerButton(direction: Int, available: Bool) -> some View {
+        let visible = isHovering && available
+        let label: LocalizedStringKey = direction < 0 ? "上一页" : "下一页"
+        return Button {
+            controller.scrollByPage(direction: direction)
         } label: {
-            Text(direction < 0 ? "←" : "→")
-                .font(.system(size: 14, weight: .semibold))
+            Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.primary)
                 .frame(width: 30, height: 30)
                 .classicCompatGlass(interactive: true, in: Circle())
@@ -183,9 +183,11 @@ struct ClassicShelf<Content: View>: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .opacity(isHovering ? 1 : 0)
-        .allowsHitTesting(isHovering)
-        .animation(ClassicAnimation.quick, value: isHovering)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .accessibilityLabel(label)
+        .help(label)
+        .animation(ClassicAnimation.quick, value: visible)
         .padding(.horizontal, 6)
     }
 }

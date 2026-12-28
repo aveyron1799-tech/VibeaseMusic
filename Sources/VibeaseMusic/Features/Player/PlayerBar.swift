@@ -3,14 +3,17 @@ import SwiftUI
 struct PlayerBar: View {
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
+    @Environment(\.washiSidebarLeadingInset) private var sidebarLeadingInset
+    @Environment(\.washiSidebarResizing) private var isResizing
 
     @State private var artworkHover = false
     @State private var playPresses = 0
 
     var body: some View {
         GeometryReader { proxy in
-            let compact = proxy.size.width < 860
-            let sideWidth: CGFloat = compact ? 190 : 252
+            let compact = proxy.size.width < 840
+            let maxSide = max(172, (proxy.size.width - 28 - 24 - 244) / 2)
+            let sideWidth = min(compact ? 216 : 280, maxSide)
             HStack(spacing: 12) {
                 songInfoSection
                     .frame(width: sideWidth, alignment: .leading)
@@ -23,9 +26,11 @@ struct PlayerBar: View {
         }
         .frame(height: Theme.Layout.playerBarHeight)
         .compatGlass(interactive: true, in: RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
-        .padding(.horizontal, 18)
+        .padding(.leading, sidebarLeadingInset + 18)
+        .padding(.trailing, 18)
         .padding(.bottom, 12)
         .background(alignment: .bottom) { bottomFade }
+        .animation(isResizing ? nil : .spring(response: 0.26, dampingFraction: 0.90), value: sidebarLeadingInset)
     }
 
     // MARK: - Left: artwork + titles + like
@@ -50,7 +55,10 @@ struct PlayerBar: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let track = player.currentTrack {
-                LikeButton(trackID: track.id)
+                HStack(spacing: 2) {
+                    LikeButton(trackID: track.id)
+                    AddToPlaylistButton(track: track)
+                }
             }
         }
     }
@@ -93,6 +101,7 @@ struct PlayerBar: View {
             .animation(AppAnimation.quick, value: artworkHover)
         }
         .buttonStyle(.pressable)
+        .disabled(!player.hasCurrentTrack)
         .help("打开播放页")
     }
 
@@ -116,13 +125,13 @@ struct PlayerBar: View {
                     .help("随机播放")
                 }
 
-                PlayerIconButton(icon: "backward.fill", size: 14, disabled: player.isFMMode) {
+                PlayerIconButton(icon: "backward.fill", size: 14, disabled: !player.hasCurrentTrack || player.isFMMode) {
                     player.previous()
                 }
 
                 playPauseButton
 
-                PlayerIconButton(icon: "forward.fill", size: 14) {
+                PlayerIconButton(icon: "forward.fill", size: 14, disabled: !player.hasCurrentTrack) {
                     player.next()
                 }
 
@@ -171,6 +180,7 @@ struct PlayerBar: View {
             .inkBloom(trigger: playPresses, color: Theme.ink, scale: 2.2)
         }
         .buttonStyle(.pressable)
+        .disabled(!player.hasCurrentTrack)
         .padding(.horizontal, 4)
     }
 
@@ -218,7 +228,7 @@ struct PlayerBar: View {
             startPoint: .top, endPoint: .bottom
         )
         .frame(height: 64)
-        .padding(.horizontal, -16)
+        .padding(.leading, sidebarLeadingInset)
         .allowsHitTesting(false)
     }
 }
@@ -364,7 +374,7 @@ struct ScrubberLane: View {
                     .fill(Theme.accent)
                     .frame(width: thumbDiameter, height: thumbDiameter)
                     .shadow(color: Theme.accent.opacity(isDragging ? 0.45 : 0), radius: 4)
-                    .offset(x: width * fraction - thumbDiameter / 2)
+                    .offset(x: min(max(0, width * fraction - thumbDiameter / 2), max(0, width - thumbDiameter)))
                     .opacity(player.hasCurrentTrack ? 1 : 0)
             }
             .frame(maxHeight: .infinity)
@@ -377,7 +387,7 @@ struct ScrubberLane: View {
                         .padding(.vertical, 2)
                         .compatGlass(in: RoundedRectangle(cornerRadius: 3, style: .continuous))
                         .fixedSize()
-                        .offset(x: min(max(width * fraction - 18, -8), width - 28), y: -22)
+                        .offset(x: min(max(width * fraction - 18, -8), max(-8, width - 28)), y: -22)
                         .transition(.opacity)
                 }
             }
@@ -385,7 +395,7 @@ struct ScrubberLane: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        guard player.duration > 0 else { return }
+                        guard player.duration > 0, width > 0 else { return }
                         isDragging = true
                         player.isScrubbing = true
                         dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
@@ -451,7 +461,6 @@ struct VolumeSlider: View {
     @Environment(PlayerService.self) private var player
 
     var body: some View {
-        @Bindable var player = player
         GeometryReader { geo in
             let height = geo.size.height
             ZStack(alignment: .bottom) {
@@ -464,13 +473,14 @@ struct VolumeSlider: View {
                 Circle()
                     .fill(Theme.accent)
                     .frame(width: 9, height: 9)
-                    .offset(y: -max(0, height * CGFloat(player.volume) - 4.5))
+                    .offset(y: -min(max(0, height * CGFloat(player.volume) - 4.5), max(0, height - 9)))
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
+                        guard height > 0 else { return }
                         player.volume = Float(min(max(1 - value.location.y / height, 0), 1))
                     }
             )

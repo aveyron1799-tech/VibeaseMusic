@@ -53,8 +53,8 @@ struct LyricsPanel: View {
                     }
                     .padding(.horizontal, 20)
                 }
-                .onChange(of: player.progress) {
-                    let index = lyrics.activeIndex(at: player.progress + 0.2)
+                .onChange(of: player.activeLyricIndex) {
+                    let index = player.activeLyricIndex
                     guard index != activeIndex else { return }
                     activeIndex = index
                     guard !isUserScrolling, let index else { return }
@@ -67,7 +67,7 @@ struct LyricsPanel: View {
                     proxy.scrollTo(0, anchor: .top)
                 }
                 .onAppear {
-                    activeIndex = lyrics.activeIndex(at: player.progress + 0.2)
+                    activeIndex = player.activeLyricIndex
                     if let activeIndex { proxy.scrollTo(activeIndex, anchor: .center) }
                 }
                 .onScrollPhaseChange { _, phase in
@@ -139,8 +139,11 @@ struct QueuePanel: View {
     @Environment(PlayerService.self) private var player
 
     var body: some View {
+        let upcoming = player.upcomingTracks
+        let fmHistory = player.isFMMode ? player.fmPlayedTracks : []
+        let totalCount = upcoming.count + (player.hasCurrentTrack ? 1 : 0) + fmHistory.count
         VStack(spacing: 0) {
-            header
+            header(count: totalCount)
             Rectangle().fill(Theme.hairline).frame(height: 0.75).padding(.horizontal, 16)
             if let current = player.currentTrack {
                 ScrollView(showsIndicators: false) {
@@ -148,20 +151,22 @@ struct QueuePanel: View {
                         sectionLabel("正在播放")
                         QueueRow(track: current, isCurrent: true)
 
-                        if player.isFMMode, !player.fmPlayedTracks.isEmpty {
+                        if !fmHistory.isEmpty {
                             sectionLabel("本次漫游已播放")
                                 .padding(.top, 10)
-                            ForEach(player.fmPlayedTracks, id: \.id) { track in
+                            ForEach(Array(fmHistory.enumerated()), id: \.offset) { _, track in
                                 QueueRow(track: track, isCurrent: false, isHistory: true)
                             }
                         }
 
-                        if !player.upcomingTracks.isEmpty {
+                        if !upcoming.isEmpty {
                             sectionLabel("即将播放")
                                 .padding(.top, 10)
-                            ForEach(Array(player.upcomingTracks.prefix(100).enumerated()),
-                                    id: \.offset) { _, track in
-                                QueueRow(track: track, isCurrent: false)
+                            let entries = upcoming.prefix(100).enumerated().map {
+                                (key: "\($0.offset)-\($0.element.id)", track: $0.element)
+                            }
+                            ForEach(entries, id: \.key) { item in
+                                QueueRow(track: item.track, isCurrent: false)
                             }
                         }
                     }
@@ -177,10 +182,10 @@ struct QueuePanel: View {
         .panelChrome()
     }
 
-    private var header: some View {
+    private func header(count: Int) -> some View {
         HStack {
             PanelTitle(text: "播放队列")
-            Text("\(player.upcomingTracks.count + (player.hasCurrentTrack ? 1 : 0) + (player.isFMMode ? player.fmPlayedTracks.count : 0)) 首")
+            Text("\(count) 首")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
             Spacer()
@@ -243,7 +248,7 @@ private struct QueueRow: View {
                     }
                     .buttonStyle(.pressable)
                 } else {
-                    Text(Formatters.duration(track.duration))
+                    Text(track.durationText)
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(Theme.ink.opacity(0.38))
                 }

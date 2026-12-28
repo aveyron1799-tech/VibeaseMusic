@@ -52,6 +52,7 @@ struct RecentsView: View {
     @State private var records: [PlayRecordItem] = []
     @State private var week = false
     @State private var isLoading = true
+    @State private var addToPlaylistTrack: Track?
 
     @Environment(AccountStore.self) private var account
     @Environment(PlayerService.self) private var player
@@ -67,7 +68,6 @@ struct RecentsView: View {
                     }
                     .buttonStyle(.ink)
                     .disabled(records.isEmpty)
-                    .opacity(records.isEmpty ? 0.45 : 1)
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
                 .padding(.top, 14)
@@ -109,11 +109,15 @@ struct RecentsView: View {
                     track: record.song,
                     index: index + 1,
                     style: .compact,
-                    trailingText: String(localized: "\(record.playCount) 次")
+                    trailingText: String(localized: "\(record.playCount) 次"),
+                    onAddToPlaylist: { addToPlaylistTrack = $0 }
                 ) {
                     player.play(tracks: records.map(\.song), source: .none, startAt: record.song)
                 }
             }
+        }
+        .sheet(item: $addToPlaylistTrack) { track in
+            AddToPlaylistSheet(track: track)
         }
     }
 
@@ -154,7 +158,6 @@ struct CloudView: View {
                     }
                     .buttonStyle(.ink)
                     .disabled(items.isEmpty)
-                    .opacity(items.isEmpty ? 0.45 : 1)
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
                 .padding(.top, 14)

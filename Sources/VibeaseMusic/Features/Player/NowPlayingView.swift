@@ -4,6 +4,7 @@ import SwiftUI
 /// that is brushed around it as the song plays; lyrics are set in Songti and
 /// fade like ink the further they are from the current line.
 struct NowPlayingView: View {
+    var isFullScreen: Bool = false
     let onNavigate: (Destination) -> Void
 
     @Environment(PlayerService.self) private var player
@@ -19,6 +20,7 @@ struct NowPlayingView: View {
     @State private var resumeTask: Task<Void, Never>?
     @State private var playPresses = 0
     @State private var appeared = false
+    @State private var showVolumePopover = false
 
     var body: some View {
         ZStack {
@@ -47,7 +49,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.pressable)
             .help("收起")
-            .padding(.top, 40)
+            .padding(.top, isFullScreen ? 20 : 40)
             .padding(.leading, 24)
         }
         .ignoresSafeArea()
@@ -81,18 +83,12 @@ struct NowPlayingView: View {
     private var backdrop: some View {
         ZStack(alignment: .bottom) {
             PaperBackground(wash: hasArtworkColors ? colors.primary : nil)
-            if let artworkImage {
-                Image(nsImage: artworkImage)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: 900, height: 900)
-                    .blur(radius: 120)
-                    .opacity(0.14)
-                    .blendMode(.multiply)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .offset(x: -260, y: -260)
-                    .clipped()
-                    .allowsHitTesting(false)
+            if hasArtworkColors {
+                RadialGradient(
+                    colors: [colors.primary.opacity(0.18), colors.secondary.opacity(0.08), .clear],
+                    center: .topLeading, startRadius: 20, endRadius: 720
+                )
+                .allowsHitTesting(false)
             }
             InkMountains(seed: Double(player.currentTrack?.id ?? 7).truncatingRemainder(dividingBy: 9) + 0.5)
                 .frame(height: 170)
@@ -116,7 +112,9 @@ struct NowPlayingView: View {
         guard !Task.isCancelled else { return }
         artworkImage = image
         if let image {
-            colors = ArtworkPalette.extract(from: image, cacheKey: urlString)
+            let extracted = await ArtworkPalette.extractAsync(from: image, cacheKey: urlString)
+            guard !Task.isCancelled else { return }
+            colors = extracted
             hasArtworkColors = true
         } else {
             colors = .fallback
@@ -126,20 +124,13 @@ struct NowPlayingView: View {
 
     // MARK: - Left column
 
-    private var playbackFraction: Double {
-        guard player.duration > 0 else { return 0 }
-        return min(max(player.progress / player.duration, 0), 1)
-    }
-
     private var artwork: some View {
         let diameter: CGFloat = 292
         return ZStack {
             Circle()
                 .stroke(Theme.ink.opacity(0.1), lineWidth: 0.75)
                 .frame(width: diameter + 52, height: diameter + 52)
-            Enso(progress: max(playbackFraction, 0.004), lineWidth: 9, color: Theme.ink.opacity(0.82))
-                .frame(width: diameter + 70, height: diameter + 70)
-                .animation(.linear(duration: 0.5), value: playbackFraction)
+            NowPlayingEnsoRing(diameter: diameter + 70)
             Group {
                 if let artworkImage {
                     Image(nsImage: artworkImage)
@@ -244,79 +235,123 @@ struct NowPlayingView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 20) {
-            if let track = player.currentTrack {
-                LikeButton(trackID: track.id, size: 15, diameter: 40)
-            }
-
-            if player.isFMMode {
-                circleButton(icon: "trash", size: 14, help: "不喜欢，换一首") {
-                    player.fmTrash()
+        VStack(spacing: 16) {
+            // Primary transport: Play/Pause centered with dedicated Shuffle & Repeat controls
+            HStack(spacing: 20) {
+                if player.isFMMode {
+                    circleButton(icon: "trash", size: 14, help: "不喜欢，换一首") {
+                        player.fmTrash()
+                    }
+                } else {
+                    circleButton(
+                        icon: "shuffle",
+                        size: 14,
+                        tint: player.shuffleEnabled ? Theme.accent : nil,
+                        help: "随机播放"
+                    ) {
+                        player.toggleShuffle()
+                    }
                 }
-            } else {
-                circleButton(icon: "backward.fill", size: 15, help: "上一首") {
+
+                circleButton(icon: "backward.fill", size: 15, disabled: player.isFMMode, help: "上一首") {
                     player.previous()
                 }
-            }
 
-            Button {
-                playPresses += 1
-                player.togglePlayPause()
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(Theme.ink)
-                        .frame(width: 60, height: 60)
-                        .shadow(color: Theme.shadow.opacity(1.3), radius: 12, y: 6)
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(Theme.onInk)
-                        .offset(x: player.isPlaying ? 0 : 2)
-                        .contentTransition(.symbolEffect(.replace))
+                Button {
+                    playPresses += 1
+                    player.togglePlayPause()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Theme.ink)
+                            .frame(width: 60, height: 60)
+                            .shadow(color: Theme.shadow.opacity(1.3), radius: 12, y: 6)
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(Theme.onInk)
+                            .offset(x: player.isPlaying ? 0 : 2)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .inkBloom(trigger: playPresses, color: Theme.ink, scale: 2.4)
                 }
-                .inkBloom(trigger: playPresses, color: Theme.ink, scale: 2.4)
-            }
-            .buttonStyle(.pressable)
-            .help(player.isPlaying ? "暂停" : "播放")
+                .buttonStyle(.pressable)
+                .help(player.isPlaying ? "暂停" : "播放")
 
-            circleButton(icon: "forward.fill", size: 15, help: "下一首") {
-                player.next()
-            }
+                circleButton(icon: "forward.fill", size: 15, help: "下一首") {
+                    player.next()
+                }
 
-            if player.isFMMode {
-                Image(systemName: "wind")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.accent.opacity(0.8))
-                    .frame(width: 40, height: 40)
-                    .help("私人漫游中")
-            } else {
-                circleButton(
-                    icon: player.shuffleEnabled ? "shuffle" : (player.repeatMode == .one ? "repeat.1" : "repeat"),
-                    size: 14,
-                    tint: player.shuffleEnabled || player.repeatMode != .off ? Theme.accent : nil,
-                    help: "播放模式"
-                ) {
-                    if player.shuffleEnabled {
-                        player.toggleShuffle()
-                    } else {
+                if player.isFMMode {
+                    Image(systemName: "wind")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.accent.opacity(0.8))
+                        .frame(width: 40, height: 40)
+                        .help("私人漫游中")
+                } else {
+                    circleButton(
+                        icon: player.repeatMode == .one ? "repeat.1" : "repeat",
+                        size: 14,
+                        tint: player.repeatMode != .off ? Theme.accent : nil,
+                        help: "循环模式"
+                    ) {
                         player.cycleRepeatMode()
                     }
+                }
+            }
+
+            // Secondary utilities: Like, Add to Playlist, Volume, Desktop Lyrics
+            HStack(spacing: 14) {
+                if let track = player.currentTrack {
+                    LikeButton(trackID: track.id, size: 14, diameter: 36)
+                        .overlay(Circle().strokeBorder(Theme.ink.opacity(0.14), lineWidth: 0.75))
+                    AddToPlaylistButton(track: track, size: 14, diameter: 36, showsBorder: true)
+                }
+
+                circleButton(icon: volumeIcon, size: 14, diameter: 36, help: "音量") {
+                    showVolumePopover.toggle()
+                }
+                .popover(isPresented: $showVolumePopover, arrowEdge: .top) {
+                    VolumeSlider()
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 10)
+                }
+
+                circleButton(
+                    icon: "inset.filled.bottomthird.square",
+                    size: 14,
+                    diameter: 36,
+                    tint: settings.showDesktopLyrics ? Theme.accent : nil,
+                    help: "桌面歌词"
+                ) {
+                    settings.showDesktopLyrics.toggle()
                 }
             }
         }
     }
 
-    private func circleButton(icon: String, size: CGFloat, tint: Color? = nil,
+    private var volumeIcon: String {
+        switch player.volume {
+        case 0: return "speaker.slash"
+        case ..<0.4: return "speaker.wave.1"
+        case ..<0.75: return "speaker.wave.2"
+        default: return "speaker.wave.3"
+        }
+    }
+
+    private func circleButton(icon: String, size: CGFloat, diameter: CGFloat = 40,
+                              tint: Color? = nil, disabled: Bool = false,
                               help: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: size, weight: .medium))
                 .foregroundStyle(tint ?? Theme.ink.opacity(0.75))
-                .frame(width: 40, height: 40)
+                .frame(width: diameter, height: diameter)
                 .overlay(Circle().strokeBorder(Theme.ink.opacity(0.14), lineWidth: 0.75))
                 .contentShape(Circle())
         }
         .buttonStyle(.pressable)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
         .help(help)
     }
 
@@ -349,11 +384,11 @@ struct NowPlayingView: View {
                     )
                 )
                 .onAppear {
-                    activeIndex = lyrics.activeIndex(at: player.progress + 0.2)
+                    activeIndex = player.activeLyricIndex
                     if let activeIndex { proxy.scrollTo(activeIndex, anchor: .center) }
                 }
-                .onChange(of: player.progress) {
-                    let index = lyrics.activeIndex(at: player.progress + 0.2)
+                .onChange(of: player.activeLyricIndex) {
+                    let index = player.activeLyricIndex
                     guard index != activeIndex else { return }
                     activeIndex = index
                     guard !isUserScrolling, let index else { return }
@@ -405,7 +440,6 @@ struct NowPlayingView: View {
         // Before the first line is reached everything stays legible.
         let distance = activeIndex.map { abs(line.id - $0) } ?? 0
         let resting = activeIndex == nil ? 0.55 : max(0.14, 0.42 - Double(distance) * 0.06)
-        let blur = isActive || isUserScrolling || activeIndex == nil ? 0 : min(Double(distance) * 0.4, 2)
         return Button {
             player.seek(to: line.time)
         } label: {
@@ -432,11 +466,27 @@ struct NowPlayingView: View {
                     .opacity(isActive ? 1 : 0)
             }
             .contentShape(Rectangle())
-            .blur(radius: blur)
         }
         .buttonStyle(.plain)
         .animation(.spring(response: 0.55, dampingFraction: 0.85), value: isActive)
         .animation(.easeOut(duration: 0.5), value: distance)
+    }
+}
+
+/// Isolates 5Hz playback progress updates to only the Enso progress ring.
+private struct NowPlayingEnsoRing: View {
+    let diameter: CGFloat
+    @Environment(PlayerService.self) private var player
+
+    private var playbackFraction: Double {
+        guard player.duration > 0 else { return 0 }
+        return min(max(player.progress / player.duration, 0), 1)
+    }
+
+    var body: some View {
+        Enso(progress: max(playbackFraction, 0.004), lineWidth: 9, color: Theme.ink.opacity(0.82))
+            .frame(width: diameter, height: diameter)
+            .animation(.linear(duration: 0.5), value: playbackFraction)
     }
 }
 
@@ -470,14 +520,14 @@ struct NowPlayingScrubber: View {
                     Circle()
                         .fill(Theme.accent)
                         .frame(width: thumbDiameter, height: thumbDiameter)
-                        .offset(x: width * fraction - thumbDiameter / 2)
+                        .offset(x: min(max(0, width * fraction - thumbDiameter / 2), max(0, width - thumbDiameter)))
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            guard player.duration > 0 else { return }
+                            guard player.duration > 0, width > 0 else { return }
                             isDragging = true
                             player.isScrubbing = true
                             dragProgress = min(max(value.location.x / width, 0), 1) * player.duration

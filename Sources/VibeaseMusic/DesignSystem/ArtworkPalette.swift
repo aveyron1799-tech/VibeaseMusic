@@ -14,58 +14,108 @@ struct ArtworkColors: Equatable {
 }
 
 enum ArtworkPalette {
+    private static let lock = NSLock()
     private static var cache: [String: ArtworkColors] = [:]
+
+    static func cached(for cacheKey: String) -> ArtworkColors? {
+        lock.lock()
+        defer { lock.unlock() }
+        return cache[cacheKey]
+    }
+
+    static func store(_ colors: ArtworkColors, for cacheKey: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if cache.count > 200 { cache.removeAll() }
+        cache[cacheKey] = colors
+    }
 
     @MainActor
     static func extract(from image: NSImage, cacheKey: String) -> ArtworkColors {
-        if let cached = cache[cacheKey] {
-            return cached
+        if let hit = cached(for: cacheKey) {
+            return hit
         }
-        let colors = compute(from: image)
-        if cache.count > 200 { cache.removeAll() }
-        cache[cacheKey] = colors
+        let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let colors = cg.map(compute(from:)) ?? .fallback
+        store(colors, for: cacheKey)
         return colors
     }
 
-    private static func compute(from image: NSImage) -> ArtworkColors {
-        let size = 10
-        guard let bitmap = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ) else { return .fallback }
-
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-        image.draw(in: NSRect(x: 0, y: 0, width: size, height: size),
-                   from: .zero, operation: .copy, fraction: 1)
-        NSGraphicsContext.restoreGraphicsState()
-
-        var samples: [(h: CGFloat, s: CGFloat, b: CGFloat, weight: CGFloat)] = []
-        for x in 0..<size {
-            for y in 0..<size {
-                guard let color = bitmap.colorAt(x: x, y: y)?
-                    .usingColorSpace(.deviceRGB) else { continue }
-                var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-                color.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
-                // Weight vivid mid-brightness pixels highest.
-                let weight = s * (1 - abs(b - 0.55))
-                samples.append((h, s, b, max(weight, 0.01)))
-            }
+    /// Off-main-thread palette extraction with memory memoization.
+    @MainActor
+    static func extractAsync(from image: NSImage, cacheKey: String) async -> ArtworkColors {
+        if let hit = cached(for: cacheKey) {
+            return hit
         }
-        guard !samples.isEmpty else { return .fallback }
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return .fallback
+        }
+        let colors = await Task.detached(priority: .utility) {
+            compute(from: cg)
+        }.value
+        store(colors, for: cacheKey)
+        return colors
+    }
 
-        // Dominant hue = weighted circular mean.
+    private static func compute(from cgImage: CGImage) -> ArtworkColors {
+        let size = 10
+        let bytesPerRow = size * 4
+        var buffer = [UInt8](repeating: 0, count: size * bytesPerRow)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: &buffer,
+                  width: size,
+                  height: size,
+                  bitsPerComponent: 8,
+                  bytesPerRow: bytesPerRow,
+                  space: space,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return .fallback
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
+
         var sinSum: CGFloat = 0, cosSum: CGFloat = 0, weightSum: CGFloat = 0
         var satSum: CGFloat = 0, brightSum: CGFloat = 0
-        for sample in samples {
-            let angle = sample.h * 2 * .pi
-            sinSum += sin(angle) * sample.weight
-            cosSum += cos(angle) * sample.weight
-            satSum += sample.s * sample.weight
-            brightSum += sample.b * sample.weight
-            weightSum += sample.weight
+
+        for i in stride(from: 0, to: buffer.count, by: 4) {
+            let a = CGFloat(buffer[i + 3]) / 255.0
+            let invA = a > 0.001 ? 1.0 / a : 0
+            let r = min(max(CGFloat(buffer[i]) / 255.0 * invA, 0), 1)
+            let g = min(max(CGFloat(buffer[i + 1]) / 255.0 * invA, 0), 1)
+            let b = min(max(CGFloat(buffer[i + 2]) / 255.0 * invA, 0), 1)
+
+            let maxC = max(r, max(g, b))
+            let minC = min(r, min(g, b))
+            let delta = maxC - minC
+
+            var hue: CGFloat = 0
+            if delta > 0.0001 {
+                if maxC == r {
+                    hue = ((g - b) / delta).truncatingRemainder(dividingBy: 6)
+                } else if maxC == g {
+                    hue = (b - r) / delta + 2
+                } else {
+                    hue = (r - g) / delta + 4
+                }
+                hue /= 6
+                if hue < 0 { hue += 1 }
+            }
+            let sat = maxC > 0.0001 ? delta / maxC : 0
+            let bright = maxC
+
+            let weight = max(sat * (1 - abs(bright - 0.55)), 0.01)
+            let angle = hue * 2 * .pi
+            sinSum += sin(angle) * weight
+            cosSum += cos(angle) * weight
+            satSum += sat * weight
+            brightSum += bright * weight
+            weightSum += weight
         }
+
+        guard weightSum > 0 else { return .fallback }
+
         var hue = atan2(sinSum, cosSum) / (2 * .pi)
         if hue < 0 { hue += 1 }
         let saturation = min(satSum / weightSum * 1.15, 0.72)

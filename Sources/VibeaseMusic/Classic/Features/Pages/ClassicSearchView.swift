@@ -19,24 +19,7 @@ struct ClassicSearchView: View {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(spacing: 4) {
                     ForEach(SearchViewModel.Tab.allCases) { tab in
-                        Button {
-                            model.tab = tab
-                        } label: {
-                            Text(LocalizedStringKey(tab.rawValue))
-                                .font(.system(size: 13, weight: model.tab == tab ? .semibold : .medium))
-                                .foregroundStyle(model.tab == tab ? (colorScheme == .dark ? ClassicTheme.accent : ClassicTheme.accentDeep) : .primary)
-                                .frame(width: 60, height: 32)
-                                .background {
-                                    if model.tab == tab {
-                                        Capsule()
-                                            .fill(ClassicTheme.accent.opacity(0.13))
-                                            .overlay(Capsule().strokeBorder(ClassicTheme.accent.opacity(0.2), lineWidth: 0.5))
-                                    }
-                                }
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(model.tab == tab ? .isSelected : [])
+                        tabButton(tab)
                     }
                 }
                 .padding(5)
@@ -65,6 +48,32 @@ struct ClassicSearchView: View {
         .task(id: model.tab) {
             await model.load(tab: model.tab)
         }
+    }
+
+    @ViewBuilder
+    private func tabButton(_ tab: SearchViewModel.Tab) -> some View {
+        let isSelected = model.tab == tab
+        let selectedColor: Color = colorScheme == .dark ? ClassicTheme.accent : ClassicTheme.accentDeep
+        Button {
+            model.tab = tab
+        } label: {
+            Text(LocalizedStringKey(tab.rawValue))
+                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? selectedColor : Color.primary)
+                .padding(.horizontal, 14)
+                .frame(minWidth: 60)
+                .frame(height: 32)
+                .background {
+                    if isSelected {
+                        Capsule()
+                            .fill(ClassicTheme.accent.opacity(0.13))
+                            .overlay(Capsule().strokeBorder(ClassicTheme.accent.opacity(0.2), lineWidth: 0.5))
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var currentEmpty: Bool {
@@ -108,28 +117,48 @@ struct ClassicSearchView: View {
                     playlistCards(model.playlists.prefix(8))
                 }
             }
-            if currentEmpty, !model.isLoading {
+            if currentEmpty, !model.isLoading, model.loadedTabs.contains(.all) {
                 ClassicEmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
                     .frame(minHeight: 300)
             }
         case .songs:
-            ClassicTrackListView(tracks: model.songs)
-                .padding(.horizontal, ClassicTheme.Layout.contentInset - 10)
+            if model.songs.isEmpty, !model.isLoading, model.loadedTabs.contains(.songs) {
+                ClassicEmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
+                    .frame(minHeight: 300)
+            } else {
+                ClassicTrackListView(tracks: model.songs)
+                    .padding(.horizontal, ClassicTheme.Layout.contentInset - 10)
+            }
         case .artists:
-            ClassicCardGrid(minWidth: 140) {
-                artistCards(model.artists)
+            if model.artists.isEmpty, !model.isLoading, model.loadedTabs.contains(.artists) {
+                ClassicEmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
+                    .frame(minHeight: 300)
+            } else {
+                ClassicCardGrid(minWidth: 140) {
+                    artistCards(model.artists)
+                }
+                .padding(.horizontal, ClassicTheme.Layout.contentInset)
             }
-            .padding(.horizontal, ClassicTheme.Layout.contentInset)
         case .albums:
-            ClassicCardGrid {
-                albumCards(model.albums)
+            if model.albums.isEmpty, !model.isLoading, model.loadedTabs.contains(.albums) {
+                ClassicEmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
+                    .frame(minHeight: 300)
+            } else {
+                ClassicCardGrid {
+                    albumCards(model.albums)
+                }
+                .padding(.horizontal, ClassicTheme.Layout.contentInset)
             }
-            .padding(.horizontal, ClassicTheme.Layout.contentInset)
         case .playlists:
-            ClassicCardGrid {
-                playlistCards(model.playlists)
+            if model.playlists.isEmpty, !model.isLoading, model.loadedTabs.contains(.playlists) {
+                ClassicEmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
+                    .frame(minHeight: 300)
+            } else {
+                ClassicCardGrid {
+                    playlistCards(model.playlists)
+                }
+                .padding(.horizontal, ClassicTheme.Layout.contentInset)
             }
-            .padding(.horizontal, ClassicTheme.Layout.contentInset)
         }
     }
 

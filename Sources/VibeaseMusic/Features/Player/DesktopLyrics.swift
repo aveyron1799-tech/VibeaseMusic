@@ -89,7 +89,8 @@ private struct DesktopLyricsSurface: View {
     var body: some View {
         GeometryReader { geo in
             let base = CGPoint(x: geo.size.width * xFactor, y: geo.size.height * yFactor)
-            DesktopLyricsBox()
+            let maxWidth = max(320, min(geo.size.width - 80, 920))
+            DesktopLyricsBox(maxWidth: maxWidth)
                 .position(x: base.x + dragOffset.width, y: base.y + dragOffset.height)
                 .gesture(
                     // Global coordinate space: measuring the drag in the box's
@@ -116,6 +117,8 @@ private struct DesktopLyricsSurface: View {
 }
 
 private struct DesktopLyricsBox: View {
+    let maxWidth: CGFloat
+
     @Environment(PlayerService.self) private var player
     @Environment(SettingsManager.self) private var settings
 
@@ -125,9 +128,11 @@ private struct DesktopLyricsBox: View {
     private static let sumi = Color(red: 0.08, green: 0.075, blue: 0.065)
 
     private var currentLine: LyricLine? {
-        guard player.isPlaying || player.progress > 0,
+        guard settings.showDesktopLyrics,
+              player.isPlaying || player.activeLyricIndex != nil,
               let lyrics = player.lyrics, !lyrics.isEmpty,
-              let index = lyrics.activeIndex(at: player.progress + 0.2) else { return nil }
+              let index = player.activeLyricIndex,
+              lyrics.lines.indices.contains(index) else { return nil }
         return lyrics.lines[index]
     }
 
@@ -147,7 +152,8 @@ private struct DesktopLyricsBox: View {
         }
         .animation(.easeInOut(duration: 0.3), value: currentLine?.id)
         .animation(.easeInOut(duration: 0.25), value: currentLine == nil)
-        .fixedSize()
+        .frame(maxWidth: maxWidth)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func washiBox(_ line: LyricLine) -> some View {

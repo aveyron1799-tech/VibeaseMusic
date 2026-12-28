@@ -10,27 +10,32 @@ private struct ClassicCategoryScrollMetrics: Equatable {
 
 struct ClassicExploreView: View {
     @State private var model = ExploreViewModel.shared
-    @State private var categoryMetrics = ClassicCategoryScrollMetrics()
-    @State private var isCategoryTrackHovered = false
-    @State private var isCategoryScrolling = false
-    @State private var categoryHideTask: Task<Void, Never>?
-    @State private var categoryPosition = ScrollPosition()
-    @State private var categoryDragStartOffset: CGFloat?
-    @State private var categoryResizeQuietUntil = Date.distantPast
     @Environment(PlayerService.self) private var player
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 20) {
-                categoryChips
-                    .padding(.top, 8)
+                ClassicCategoryChipsBar(selectedCategory: model.selectedCategory) { category in
+                    model.select(category)
+                }
+                .padding(.top, 8)
 
                 if model.selectedCategory == "排行榜" {
-                    ClassicToplistGrid(toplists: model.toplists)
-                        .padding(.horizontal, ClassicTheme.Layout.contentInset)
+                    if model.isLoading && model.toplists.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                            Spacer()
+                        }
+                        .frame(minHeight: 260)
+                        .padding(.vertical, 20)
+                    } else {
+                        ClassicToplistGrid(toplists: model.toplists)
+                            .padding(.horizontal, ClassicTheme.Layout.contentInset)
+                    }
                 } else {
-                        ClassicCardGrid {
-                            ForEach(model.playlists) { playlist in
+                    ClassicCardGrid {
+                        ForEach(model.playlists) { playlist in
                             ClassicNavigationCoverCard(
                                 destination: .playlist(playlist.id),
                                 coverURL: playlist.coverURL?.resizedImageURL(384),
@@ -70,17 +75,47 @@ struct ClassicExploreView: View {
         }
     }
 
-    private var categoryChips: some View {
+    private func playPlaylist(_ id: Int) {
+        Task {
+            guard let detail = try? await NeteaseAPI.playlistDetail(id: id) else { return }
+            var tracks = detail.playlist.tracks
+            if tracks.count < detail.playlist.trackCount {
+                let ids = detail.playlist.trackIds.map(\.id)
+                if let full = try? await NeteaseAPI.songDetails(ids: Array(ids.prefix(1000))),
+                   !full.songs.isEmpty {
+                    tracks = full.songs
+                }
+            }
+            guard !tracks.isEmpty else { return }
+            player.play(tracks: tracks, source: .playlist(id))
+        }
+    }
+}
+
+/// Isolated chip strip so horizontal scroll geometry updates never re-render the grid below.
+private struct ClassicCategoryChipsBar: View {
+    let selectedCategory: String
+    let onSelect: (String) -> Void
+
+    @State private var categoryMetrics = ClassicCategoryScrollMetrics()
+    @State private var isCategoryTrackHovered = false
+    @State private var isCategoryScrolling = false
+    @State private var categoryHideTask: Task<Void, Never>?
+    @State private var categoryPosition = ScrollPosition()
+    @State private var categoryDragStartOffset: CGFloat?
+    @State private var categoryResizeQuietUntil = Date.distantPast
+
+    var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Spacer().frame(width: ClassicTheme.Layout.contentInset - 8)
                 ForEach(ExploreViewModel.categories, id: \.self) { category in
                     Button {
-                        model.select(category)
+                        onSelect(category)
                     } label: {
                         Text(LocalizedStringKey(category))
                     }
-                    .buttonStyle(.classicChip(isSelected: model.selectedCategory == category))
+                    .buttonStyle(.classicChip(isSelected: selectedCategory == category))
                 }
                 Spacer().frame(width: ClassicTheme.Layout.contentInset - 8)
             }
@@ -144,21 +179,6 @@ struct ClassicExploreView: View {
                     .onEnded { _ in categoryDragStartOffset = nil })
         }
         .frame(height: 10)
-    }
-
-    private func playPlaylist(_ id: Int) {
-        Task {
-            guard let detail = try? await NeteaseAPI.playlistDetail(id: id) else { return }
-            var tracks = detail.playlist.tracks
-            if tracks.count < detail.playlist.trackCount {
-                let ids = detail.playlist.trackIds.map(\.id)
-                if let full = try? await NeteaseAPI.songDetails(ids: Array(ids.prefix(1000))),
-                   !full.songs.isEmpty {
-                    tracks = full.songs
-                }
-            }
-            player.play(tracks: tracks, source: .playlist(id))
-        }
     }
 }
 

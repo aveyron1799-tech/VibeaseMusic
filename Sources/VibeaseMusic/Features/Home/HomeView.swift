@@ -66,12 +66,14 @@ final class HomeViewModel {
         topArtists = Array(artists.shuffled().prefix(6))
 
         if loggedIn {
-            if let daily = try? await NeteaseAPI.dailyRecommendSongs() {
-                guard generation == loadGeneration else { return }
+            async let dailyTask = try? NeteaseAPI.dailyRecommendSongs()
+            async let radarTask: Void = loadRadarPlaylists(generation: generation)
+            let daily = await dailyTask
+            await radarTask
+            guard generation == loadGeneration else { return }
+            if let daily {
                 dailyFirstCover = daily.first?.album.picUrl
             }
-            await loadRadarPlaylists(generation: generation)
-            guard generation == loadGeneration else { return }
         }
 
         loadedContext = context
@@ -218,7 +220,7 @@ struct HomeView: View {
             }
 
             if !model.toplists.isEmpty {
-                Shelf(title: "排行榜", seeAll: nil) {
+                Shelf(title: "排行榜", destination: .toplists) {
                     ForEach(model.toplists) { toplist in
                         ToplistCard(toplist: toplist)
                     }
@@ -282,6 +284,8 @@ struct HomeView: View {
                                 subtitle: "解锁每日推荐、私人漫游与心动模式")
                 }
                 .buttonStyle(.plain)
+                .frame(maxWidth: 460)
+                Spacer(minLength: 0)
             }
         }
         .padding(.horizontal, Theme.Layout.contentInset)

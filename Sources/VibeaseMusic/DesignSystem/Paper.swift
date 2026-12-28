@@ -45,12 +45,20 @@ enum PaperTexture {
             CGColor(red: tone.0, green: tone.1, blue: tone.2, alpha: alpha * (dark ? 0.7 : 1))
         }
 
-        // Speckles: pulp and tiny inclusions.
+        // Speckles: pulp and tiny inclusions batched into 5 opacity buckets.
+        let speckleBuckets = (0..<5).map { _ in CGMutablePath() }
         for _ in 0..<2600 {
             let x = rng.range(0, Double(points)), y = rng.range(0, Double(points))
             let r = rng.range(0.2, 0.75)
-            ctx.setFillColor(color(rng.range(0.025, 0.09)))
-            ctx.fillEllipse(in: CGRect(x: x, y: y, width: r, height: r))
+            let t = rng.next()
+            let bucket = min(4, Int(t * 5))
+            speckleBuckets[bucket].addEllipse(in: CGRect(x: x, y: y, width: r, height: r))
+        }
+        for (bucket, path) in speckleBuckets.enumerated() where !path.isEmpty {
+            let alpha = 0.025 + (Double(bucket) + 0.5) / 5.0 * 0.065
+            ctx.setFillColor(color(alpha))
+            ctx.addPath(path)
+            ctx.fillPath()
         }
 
         // Long kozo fibres — the signature of hand-made paper.
@@ -65,9 +73,16 @@ enum PaperTexture {
                               y: (y + end.y) / 2 + sin(angle + .pi / 2) * bend)
             ctx.setStrokeColor(color(rng.range(0.018, 0.045)))
             ctx.setLineWidth(rng.range(0.3, 0.8))
-            // Draw each fibre at every wrap offset so the tile repeats seamlessly.
-            for dx in [-points, 0, points] {
-                for dy in [-points, 0, points] {
+            let minX = min(x, min(mid.x, end.x)) - 2
+            let maxX = max(x, max(mid.x, end.x)) + 2
+            let minY = min(y, min(mid.y, end.y)) - 2
+            let maxY = max(y, max(mid.y, end.y)) + 2
+            let dxList: [CGFloat] = (minX < 0 && maxX > points) ? [-points, 0, points]
+                : (minX < 0 ? [0, points] : (maxX > points ? [-points, 0] : [0]))
+            let dyList: [CGFloat] = (minY < 0 && maxY > points) ? [-points, 0, points]
+                : (minY < 0 ? [0, points] : (maxY > points ? [-points, 0] : [0]))
+            for dx in dxList {
+                for dy in dyList {
                     ctx.move(to: CGPoint(x: x + dx, y: y + dy))
                     ctx.addQuadCurve(to: CGPoint(x: end.x + dx, y: end.y + dy),
                                      control: CGPoint(x: mid.x + dx, y: mid.y + dy))
@@ -118,6 +133,7 @@ struct PaperBackground: View {
             RadialGradient(colors: [.clear, Theme.shadow.opacity(0.07)],
                            center: .center, startRadius: 360, endRadius: 1100)
         }
+        .drawingGroup(opaque: true)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -161,7 +177,7 @@ struct PaintedBrush: View {
 
 /// 圆相 — a one-stroke zen circle. `progress` controls how far the brush has
 /// travelled, which lets it double as a calm progress ring.
-struct Enso: View {
+struct Enso: View, Animatable {
     var progress: Double = 1
     var lineWidth: CGFloat = 6
     var color: Color = Theme.ink
@@ -169,13 +185,18 @@ struct Enso: View {
     var startAngle: Double = -100
     var sweep: Double = 338
 
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+
     var body: some View {
         Canvas { context, size in
             let travelled = min(max(progress, 0), 1)
             guard travelled > 0.001 else { return }
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
             let radius = min(size.width, size.height) / 2 - lineWidth
-            let steps = max(Int(220 * travelled), 2)
+            let steps = max(Int(min(max(32, radius * 0.8), 140) * travelled), 2)
             let start = startAngle * .pi / 180
             let total = sweep * travelled * .pi / 180
 
@@ -221,7 +242,7 @@ struct InkLoader: View {
     var color: Color = Theme.ink
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 40)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 24)) { context in
             let cycle = 2.4
             let phase = context.date.timeIntervalSinceReferenceDate
                 .truncatingRemainder(dividingBy: cycle) / cycle
@@ -350,7 +371,7 @@ extension View {
 // MARK: - Distant mountains
 
 /// 远山 — layered ink-wash ridgelines, painted procedurally and very faint.
-struct InkMountains: View {
+struct InkMountains: View, Equatable {
     var color: Color = Theme.ink
     var seed: Double = 1.7
 
@@ -363,7 +384,7 @@ struct InkMountains: View {
                 var path = Path()
                 path.move(to: CGPoint(x: 0, y: size.height))
                 let phase = seed * Double(index + 1)
-                let steps = 90
+                let steps = 48
                 for i in 0...steps {
                     let t = Double(i) / Double(steps)
                     let ridge = 0.55 * sin(t * .pi * layer.frequency + phase)
@@ -381,7 +402,7 @@ struct InkMountains: View {
                 ))
             }
         }
-        .blur(radius: 1.2)
+        .drawingGroup()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -460,7 +481,9 @@ struct ArtworkWash: View {
                 return
             }
             guard !Task.isCancelled else { return }
-            color = ArtworkPalette.extract(from: image, cacheKey: url.absoluteString).primary
+            let extracted = await ArtworkPalette.extractAsync(from: image, cacheKey: url.absoluteString)
+            guard !Task.isCancelled else { return }
+            color = extracted.primary
         }
     }
 }
@@ -498,6 +521,17 @@ struct InkFilterField: View {
                 .font(.system(size: 12))
                 .focused($focused)
                 .frame(width: width)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.ink.opacity(0.4))
+                }
+                .buttonStyle(.plain)
+                .help("清空")
+            }
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 6)

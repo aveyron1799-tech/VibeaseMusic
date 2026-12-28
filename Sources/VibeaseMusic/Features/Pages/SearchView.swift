@@ -209,28 +209,48 @@ struct SearchView: View {
                     playlistCards(model.playlists.prefix(8))
                 }
             }
-            if currentEmpty, !model.isLoading {
+            if currentEmpty, !model.isLoading, model.loadedTabs.contains(.all) {
                 EmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
                     .frame(minHeight: 300)
             }
         case .songs:
-            TrackListView(tracks: model.songs)
-                .padding(.horizontal, Theme.Layout.contentInset - 10)
+            if model.songs.isEmpty, !model.isLoading, model.loadedTabs.contains(.songs) {
+                EmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
+                    .frame(minHeight: 300)
+            } else {
+                TrackListView(tracks: model.songs)
+                    .padding(.horizontal, Theme.Layout.contentInset - 10)
+            }
         case .artists:
-            CardGrid(minWidth: 148) {
-                artistCards(model.artists)
+            if model.artists.isEmpty, !model.isLoading, model.loadedTabs.contains(.artists) {
+                EmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
+                    .frame(minHeight: 300)
+            } else {
+                CardGrid(minWidth: 148) {
+                    artistCards(model.artists)
+                }
+                .padding(.horizontal, Theme.Layout.contentInset)
             }
-            .padding(.horizontal, Theme.Layout.contentInset)
         case .albums:
-            CardGrid {
-                albumCards(model.albums)
+            if model.albums.isEmpty, !model.isLoading, model.loadedTabs.contains(.albums) {
+                EmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
+                    .frame(minHeight: 300)
+            } else {
+                CardGrid {
+                    albumCards(model.albums)
+                }
+                .padding(.horizontal, Theme.Layout.contentInset)
             }
-            .padding(.horizontal, Theme.Layout.contentInset)
         case .playlists:
-            CardGrid {
-                playlistCards(model.playlists)
+            if model.playlists.isEmpty, !model.isLoading, model.loadedTabs.contains(.playlists) {
+                EmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
+                    .frame(minHeight: 300)
+            } else {
+                CardGrid {
+                    playlistCards(model.playlists)
+                }
+                .padding(.horizontal, Theme.Layout.contentInset)
             }
-            .padding(.horizontal, Theme.Layout.contentInset)
         }
     }
 

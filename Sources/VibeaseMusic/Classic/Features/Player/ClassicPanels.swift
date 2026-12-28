@@ -6,12 +6,17 @@ import SwiftUI
 struct ClassicLyricsPanel: View {
     @Environment(PlayerService.self) private var player
     @Environment(SettingsManager.self) private var settings
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var activeIndex: Int?
     @State private var isUserScrolling = false
     @State private var resumeTask: Task<Void, Never>?
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let radius = ClassicTheme.Radius.panel
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+
         VStack(spacing: 0) {
             header
             Divider().opacity(0.3)
@@ -19,12 +24,15 @@ struct ClassicLyricsPanel: View {
         }
         .frame(width: 320)
         .frame(maxHeight: .infinity)
-        .classicCompatGlass(interactive: true, in: RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 0.5)
-        )
+        .background {
+            ClearLiquidGlassBacking(
+                cornerRadius: radius,
+                tint: isDark ? Color(white: 0.08).opacity(0.54) : Color.white.opacity(0.60)
+            )
+        }
+        .clipShape(shape)
+        .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
+        .shadow(color: .black.opacity(isDark ? 0.34 : 0.09), radius: 18, y: 6)
     }
 
     private var header: some View {
@@ -49,6 +57,7 @@ struct ClassicLyricsPanel: View {
                     .background(.primary.opacity(0.06), in: Circle())
             }
             .buttonStyle(.classicPressable)
+            .help("关闭")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -69,8 +78,12 @@ struct ClassicLyricsPanel: View {
                     }
                     .padding(.horizontal, 20)
                 }
-                .onChange(of: player.progress) {
-                    let index = lyrics.activeIndex(at: player.progress + 0.2)
+                .onAppear {
+                    activeIndex = player.activeLyricIndex
+                    if let activeIndex { proxy.scrollTo(activeIndex, anchor: .center) }
+                }
+                .onChange(of: player.activeLyricIndex) {
+                    let index = player.activeLyricIndex
                     guard index != activeIndex else { return }
                     activeIndex = index
                     guard !isUserScrolling, let index else { return }
@@ -133,7 +146,6 @@ struct ClassicLyricsPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .opacity(isActive ? 1 : 0.75)
-            .blur(radius: isActive ? 0 : 0.3)
         }
         .buttonStyle(.plain)
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: isActive)
@@ -144,10 +156,17 @@ struct ClassicLyricsPanel: View {
 
 struct ClassicQueuePanel: View {
     @Environment(PlayerService.self) private var player
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isDark = colorScheme == .dark
+        let radius = ClassicTheme.Radius.panel
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let upcoming = player.upcomingTracks
+        let fmHistory = player.isFMMode ? player.fmPlayedTracks : []
+        let totalCount = upcoming.count + (player.hasCurrentTrack ? 1 : 0) + fmHistory.count
         VStack(spacing: 0) {
-            header
+            header(count: totalCount)
             Divider().opacity(0.3)
             if let current = player.currentTrack {
                 ScrollView(showsIndicators: false) {
@@ -155,20 +174,22 @@ struct ClassicQueuePanel: View {
                         sectionLabel("正在播放")
                         ClassicQueueRow(track: current, isCurrent: true)
 
-                        if player.isFMMode, !player.fmPlayedTracks.isEmpty {
+                        if !fmHistory.isEmpty {
                             sectionLabel("本次漫游已播放")
                                 .padding(.top, 10)
-                            ForEach(player.fmPlayedTracks, id: \.id) { track in
+                            ForEach(Array(fmHistory.enumerated()), id: \.offset) { _, track in
                                 ClassicQueueRow(track: track, isCurrent: false, isHistory: true)
                             }
                         }
 
-                        if !player.upcomingTracks.isEmpty {
+                        if !upcoming.isEmpty {
                             sectionLabel("即将播放")
                                 .padding(.top, 10)
-                            ForEach(Array(player.upcomingTracks.prefix(100).enumerated()),
-                                    id: \.offset) { _, track in
-                                ClassicQueueRow(track: track, isCurrent: false)
+                            let entries = upcoming.prefix(100).enumerated().map {
+                                (key: "\($0.offset)-\($0.element.id)", track: $0.element)
+                            }
+                            ForEach(entries, id: \.key) { item in
+                                ClassicQueueRow(track: item.track, isCurrent: false)
                             }
                         }
                     }
@@ -181,19 +202,22 @@ struct ClassicQueuePanel: View {
         }
         .frame(width: 340)
         .frame(maxHeight: .infinity)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: ClassicTheme.Radius.panel, style: .continuous)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 0.5)
-        )
+        .background {
+            ClearLiquidGlassBacking(
+                cornerRadius: radius,
+                tint: isDark ? Color(white: 0.08).opacity(0.54) : Color.white.opacity(0.60)
+            )
+        }
+        .clipShape(shape)
+        .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
+        .shadow(color: .black.opacity(isDark ? 0.34 : 0.09), radius: 18, y: 6)
     }
 
-    private var header: some View {
+    private func header(count: Int) -> some View {
         HStack {
             Text("播放队列")
                 .font(.headline)
-            Text("\(player.upcomingTracks.count + (player.hasCurrentTrack ? 1 : 0) + (player.isFMMode ? player.fmPlayedTracks.count : 0)) 首")
+            Text("\(count) 首")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
             Spacer()
@@ -207,6 +231,7 @@ struct ClassicQueuePanel: View {
                     .background(.primary.opacity(0.06), in: Circle())
             }
             .buttonStyle(.classicPressable)
+            .help("关闭")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -261,7 +286,7 @@ private struct ClassicQueueRow: View {
                     }
                     .buttonStyle(.classicPressable)
                 } else {
-                    Text(Formatters.duration(track.duration))
+                    Text(track.durationText)
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(.quaternary)
                 }
