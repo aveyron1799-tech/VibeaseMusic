@@ -221,10 +221,6 @@
 "灰色歌曲解锁" = "Unblock Gray Tracks";
 "无版权 / 下架歌曲自动从第三方音源（酷我、酷狗等）匹配播放" = "Unavailable tracks are matched from third-party sources (Kuwo, Kugou, etc.)";
 "外观" = "Appearance";
-"主题" = "Theme";
-"纸·禅" = "Washi";
-"经典" = "Classic";
-"纸·禅：宣纸、墨色与朱印；经典：毛玻璃与网易红" = "Washi: rice paper, sumi ink and a vermilion seal. Classic: glass and NetEase red";
 "深浅色" = "Light / Dark";
 "显示边栏" = "Show Sidebar";
 "隐藏边栏" = "Hide Sidebar";
@@ -237,6 +233,9 @@
 "在屏幕上悬浮显示当前歌词，可拖动调整位置" = "Float the current lyric line on screen; drag to reposition";
 "菜单栏弥散渐变" = "Menu Bar Diffused Gradient";
 "在菜单栏液态玻璃面板中叠加随封面变化的弥散光晕" = "Blend a subtle artwork-driven diffused glow into the Liquid Glass menu bar panel";
+"底部播放栏弥散渐变" = "Player Bar Diffused Gradient";
+"在底部液态玻璃播放栏中叠加随封面变化的柔和弥散光晕" = "Blend a subtle artwork-driven diffused glow into the Liquid Glass bottom player bar";
+"点击切换剩余时间 / 总时长" = "Click to toggle remaining / total time";
 "存储" = "Storage";
 "图片缓存" = "Image Cache";
 "清除缓存" = "Clear Cache";
@@ -323,3 +322,8 @@
 "纯音乐，请静心聆听" = "Instrumental — sit back and listen";
 "此曲无词，留白亦是诗" = "No lyrics — silence has its own poetry";
 "这首歌曲没有可用歌词" = "No lyrics available for this track";
+"全屏沉浸播放" = "Immersive Full Screen";
+"退出全屏" = "Exit Full Screen";
+"退出全屏（Esc）" = "Exit Full Screen (Esc)";
+"仅在此显示器显示" = "Show on This Display Only";
+"在所有显示器上显示" = "Show on All Displays";

@@ -17,7 +17,7 @@
 ./Scripts/build-app.sh debug
 
 # 2. 发布构建（Release 模式）
-./Scripts/build-app.sh release
+bash ./Scripts/build-app.sh release
 
 # 3. 安装到系统应用程序目录并启动运行
 rm -rf /Applications/VibeaseMusic.app
@@ -244,7 +244,8 @@ pgrep -x VibeaseMusic
 pkill -x VibeaseMusic && open /Applications/VibeaseMusic.app
 
 # 修复后的标准交付流程（每次改完都执行：打包 → 替换 → 启动 → 确认进程）
-./Scripts/build-app.sh debug
+# 日常使用的安装包用 release：同样的界面每帧耗时比 debug 低约 10%–15%
+bash ./Scripts/build-app.sh release
 pkill -x VibeaseMusic 2>/dev/null || true
 rm -rf /Applications/VibeaseMusic.app
 cp -R .build/app/VibeaseMusic.app /Applications/VibeaseMusic.app
@@ -260,6 +261,18 @@ defaults read /Applications/VibeaseMusic.app/Contents/Info.plist
 # 验证 SPM 编译状态
 swift build -c debug
 ```
+
+---
+
+## 6.1 渲染性能约定（12-28 实测后新增）
+
+- **不要在状态栏图标里放逐帧动画**（`symbolEffect(.repeating)`、`TimelineView`、`repeatForever`）。双屏时 AppKit 会为另一块屏的菜单栏重新布局并截图，主线程占用实测接近 100%，整个应用掉到约 30 fps。循环动画统一用 `DesignSystem/PlaybackBars.swift`（Core Animation）。
+- **歌词统一用 `SyncedLyricsView`**（播放页、侧边面板、全屏共用）：每行只排版和栅格化一次，换行靠叠加弹簧位移，强调只改透明度。不要对字号做动画（逐帧折行），也不要缩放位图（1x 屏会发虚）。
+- **不要改写 `CachedAsyncImage` 的状态更新方式**：曾尝试省掉命中内存时的二次更新，精选页滚动反而从 60 fps 掉到约 45 fps，已还原。
+- 全屏沉浸播放在 `Features/Player/ImmersiveStage.swift`：每块屏一个无边框窗口，而不是系统原生全屏（原生全屏只能占一块屏）。主窗口处于原生全屏时需要抬高窗口层级，否则另一块屏的菜单栏和 Dock 会盖在上面。
+- 改动滚动或歌词后，要在**播放中 + 双屏**的条件下和改动前的版本交替对比，单看暂停状态发现不了问题。
+- 播放页的展开/收起走 `Classic/Features/Player/RisingPage.swift`：整页先按最终位置排版，再作为一张图层交给渲染服务端做叠加弹簧位移。不要用 SwiftUI 的 `.move` 转场做整页动画（每帧在主线程移动所有平台视图，部件会散开）。内层 hosting view 的环境要逐个显式注入，不能整体转发 `EnvironmentValues`（会冲掉页面自己设的 `.colorScheme`）。
+- 播放页的封面和背景色在切歌时就用播放条尺寸的缩略图预渲染进缓存（`ImmersiveBackdropArtwork.load`），展开时第一帧直接可用；模糊背景只需要 128px 的源图。
 
 ---
 *本交接文档已同步固化至项目根目录 `handover.md`（09-22 刷新版），可随时提供给 Codex 或其他接手工具直接索引。*

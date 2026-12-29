@@ -452,4 +452,13 @@ extension String {
         let sep = https.contains("?") ? "&" : "?"
         return URL(string: "\(https)\(sep)param=\(size)y\(size)")
     }
+
+    /// The artwork as uploaded, without the CDN's resizing parameter.
+    var originalImageURL: URL? {
+        let https = hasPrefix("http://") ? "https://" + dropFirst(7) : self
+        guard var components = URLComponents(string: https) else { return nil }
+        components.queryItems = components.queryItems?.filter { $0.name != "param" }
+        if components.queryItems?.isEmpty == true { components.queryItems = nil }
+        return components.url
+    }
 }

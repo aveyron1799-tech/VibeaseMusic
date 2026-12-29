@@ -1,6 +1,115 @@
-// Classic theme: the original interface, kept intact alongside Washi.
 import SwiftUI
 
+@MainActor
+@Observable
+final class SearchViewModel {
+    enum Tab: String, CaseIterable, Identifiable {
+        case all = "综合"
+        case songs = "单曲"
+        case artists = "歌手"
+        case albums = "专辑"
+        case playlists = "歌单"
+
+        var id: String { rawValue }
+    }
+
+    let query: String
+    var tab: Tab = .all
+    var songs: [Track] = []
+    var artists: [ArtistSummary] = []
+    var albums: [AlbumSummary] = []
+    var playlists: [PlaylistSummary] = []
+    var isLoading = false
+    var loadedTabs: Set<Tab> = []
+    var errorMessage: String?
+
+    init(query: String) {
+        self.query = query
+    }
+
+    func load(tab: Tab) async {
+        guard !loadedTabs.contains(tab) else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            switch tab {
+            case .all:
+                async let songsTask = fetchSearch(type: .songs, limit: 12)
+                async let artistsTask = fetchSearch(type: .artists, limit: 10)
+                async let albumsTask = fetchSearch(type: .albums, limit: 10)
+                async let playlistsTask = fetchSearch(type: .playlists, limit: 10)
+
+                let results = await (songsTask, artistsTask, albumsTask, playlistsTask)
+                var hasSuccessfulRequest = false
+                var firstError: Error?
+
+                switch results.0 {
+                case .success(let result):
+                    songs = result.songs ?? []
+                    hasSuccessfulRequest = true
+                case .failure(let error):
+                    firstError = error
+                }
+                switch results.1 {
+                case .success(let result):
+                    artists = result.artists ?? []
+                    hasSuccessfulRequest = true
+                case .failure(let error):
+                    firstError = firstError ?? error
+                }
+                switch results.2 {
+                case .success(let result):
+                    albums = result.albums ?? []
+                    hasSuccessfulRequest = true
+                case .failure(let error):
+                    firstError = firstError ?? error
+                }
+                switch results.3 {
+                case .success(let result):
+                    playlists = result.playlists ?? []
+                    hasSuccessfulRequest = true
+                case .failure(let error):
+                    firstError = firstError ?? error
+                }
+
+                if !hasSuccessfulRequest {
+                    throw firstError ?? NeteaseAPIError.decoding("search")
+                }
+            case .songs:
+                songs = try await NeteaseAPI.search(query, type: .songs, limit: 100).songs ?? []
+            case .artists:
+                artists = try await NeteaseAPI.search(query, type: .artists, limit: 50).artists ?? []
+            case .albums:
+                albums = try await NeteaseAPI.search(query, type: .albums, limit: 50).albums ?? []
+            case .playlists:
+                playlists = try await NeteaseAPI.search(query, type: .playlists, limit: 50).playlists ?? []
+            }
+            guard !Task.isCancelled else { return }
+            loadedTabs.insert(tab)
+        } catch {
+            if !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func reloadCurrentTab() async {
+        loadedTabs.remove(tab)
+        await load(tab: tab)
+    }
+
+    private func fetchSearch(
+        type: NeteaseAPI.SearchType, limit: Int
+    ) async -> Result<NeteaseAPI.SearchResult, Error> {
+        do {
+            return .success(try await NeteaseAPI.search(query, type: type, limit: limit))
+        } catch {
+            return .failure(error)
+        }
+    }
+}
 
 struct ClassicSearchView: View {
     let query: String

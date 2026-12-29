@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 enum AudioQuality: String, CaseIterable, Identifiable {
@@ -50,21 +51,12 @@ enum AppAppearance: String, CaseIterable, Identifiable {
         case .dark: return .dark
         }
     }
-}
 
-/// Visual language of the whole interface.
-enum UITheme: String, CaseIterable, Identifiable {
-    /// 纸·禅 — rice paper, sumi ink and a vermilion seal.
-    case washi
-    /// The original glass-and-NetEase-red look.
-    case classic
-
-    var id: String { rawValue }
-
-    var displayName: String {
+    var nsAppearance: NSAppearance? {
         switch self {
-        case .washi: return String(localized: "纸·禅")
-        case .classic: return String(localized: "经典")
+        case .auto: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
         }
     }
 }
@@ -77,13 +69,13 @@ final class SettingsManager {
     private enum Keys {
         static let quality = "settings.audioQuality"
         static let appearance = "settings.appearance"
-        static let uiTheme = "settings.uiTheme"
         static let showTranslation = "settings.showLyricsTranslation"
         static let volume = "settings.volume"
         static let fmMode = "settings.fmMode"
         static let unblock = "settings.enableUnblock"
         static let desktopLyrics = "settings.showDesktopLyrics"
         static let menuBarDiffusedGradient = "settings.menuBarDiffusedGradient"
+        static let playerBarDiffusedGradient = "settings.playerBarDiffusedGradient"
     }
 
     var audioQuality: AudioQuality {
@@ -91,11 +83,10 @@ final class SettingsManager {
     }
 
     var appearance: AppAppearance {
-        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance) }
-    }
-
-    var uiTheme: UITheme {
-        didSet { UserDefaults.standard.set(uiTheme.rawValue, forKey: Keys.uiTheme) }
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance)
+            applyAppearance()
+        }
     }
 
     var showLyricsTranslation: Bool {
@@ -117,14 +108,37 @@ final class SettingsManager {
         didSet { UserDefaults.standard.set(menuBarDiffusedGradient, forKey: Keys.menuBarDiffusedGradient) }
     }
 
+    /// Album-artwork-driven diffused mesh gradient inside the Liquid Glass bottom player bar.
+    var playerBarDiffusedGradient: Bool {
+        didSet { UserDefaults.standard.set(playerBarDiffusedGradient, forKey: Keys.playerBarDiffusedGradient) }
+    }
+
     private init() {
         let defaults = UserDefaults.standard
         audioQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init) ?? .exhigh
         appearance = defaults.string(forKey: Keys.appearance).flatMap(AppAppearance.init) ?? .auto
-        uiTheme = defaults.string(forKey: Keys.uiTheme).flatMap(UITheme.init) ?? .washi
         showLyricsTranslation = defaults.object(forKey: Keys.showTranslation) as? Bool ?? true
         enableUnblock = defaults.object(forKey: Keys.unblock) as? Bool ?? true
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
         menuBarDiffusedGradient = defaults.object(forKey: Keys.menuBarDiffusedGradient) as? Bool ?? false
+        playerBarDiffusedGradient = defaults.object(forKey: Keys.playerBarDiffusedGradient) as? Bool ?? false
+    }
+
+    /// Applies the selected appearance at the AppKit application level so switching
+    /// back to `.auto` genuinely clears overrides and follows live macOS light/dark changes.
+    func applyAppearance() {
+        guard let app = NSApp else { return }
+        let target = appearance.nsAppearance
+        if app.appearance != target {
+            app.appearance = target
+        }
+        // Clear any stale per-window appearance overrides (e.g. from SwiftUI scenes)
+        // while leaving optical panels like the menu bar panel untouched.
+        let menuBarPanel = MenuBarPanelController.shared.activePanelWindow
+        for window in app.windows where window !== menuBarPanel {
+            if window.appearance != nil {
+                window.appearance = nil
+            }
+        }
     }
 }

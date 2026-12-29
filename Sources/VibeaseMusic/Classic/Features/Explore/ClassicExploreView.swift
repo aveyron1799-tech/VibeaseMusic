@@ -1,6 +1,102 @@
-// Classic theme: the original interface, kept intact alongside Washi.
 import SwiftUI
 
+@MainActor
+@Observable
+final class ExploreViewModel {
+    /// Shared so category selection and loaded pages survive sidebar switches.
+    static let shared = ExploreViewModel()
+
+    static let categories: [String] = [
+        "全部", "推荐歌单", "精品歌单", "排行榜", "官方",
+        "华语", "流行", "摇滚", "民谣", "电子", "轻音乐", "说唱", "爵士", "古典",
+        "影视原声", "ACG", "古风", "怀旧", "治愈", "放松", "伤感", "快乐",
+        "学习", "工作", "运动", "驾车", "夜晚",
+    ]
+
+    var selectedCategory = "全部"
+    var playlists: [PlaylistSummary] = []
+    var toplists: [ToplistItem] = []
+    var isLoading = false
+    var hasMore = true
+    private var offset = 0
+    private var highQualityBefore = 0
+    private var loadTask: Task<Void, Never>?
+    private var loadGeneration = 0
+
+    func select(_ category: String) {
+        guard category != selectedCategory || playlists.isEmpty else { return }
+        selectedCategory = category
+        playlists = []
+        toplists = []
+        offset = 0
+        highQualityBefore = 0
+        hasMore = true
+        isLoading = false
+        loadGeneration += 1
+        let generation = loadGeneration
+        loadTask?.cancel()
+        loadTask = Task { await loadMore(generation: generation, category: category) }
+    }
+
+    func loadMore() async {
+        await loadMore(generation: loadGeneration, category: selectedCategory)
+    }
+
+    private func loadMore(generation: Int, category: String) async {
+        guard !isLoading, hasMore else { return }
+        guard generation == loadGeneration, category == selectedCategory else { return }
+        isLoading = true
+        defer {
+            if generation == loadGeneration {
+                isLoading = false
+            }
+        }
+
+        // A cancelled `.task` (leaving the page mid-load) must not mark the shared
+        // model as exhausted, or the page stays blank on return.
+        func isCurrent() -> Bool {
+            !Task.isCancelled && generation == loadGeneration && category == selectedCategory
+        }
+
+        switch category {
+        case "排行榜":
+            let lists = try? await NeteaseAPI.toplists()
+            guard isCurrent() else { return }
+            if let lists { toplists = lists }
+            hasMore = false
+        case "推荐歌单":
+            let result = try? await NeteaseAPI.personalizedPlaylists(limit: 100)
+            guard isCurrent() else { return }
+            if let result { playlists = result }
+            hasMore = false
+        case "精品歌单":
+            let result = try? await NeteaseAPI.highQualityPlaylists(before: highQualityBefore)
+            guard isCurrent() else { return }
+            if let result {
+                let existing = Set(playlists.map(\.id))
+                playlists += result.playlists.filter { !existing.contains($0.id) }
+                highQualityBefore = result.lasttime ?? 0
+                hasMore = result.more ?? false
+            } else {
+                hasMore = false
+            }
+        default:
+            let cat = category == "官方" ? "官方" : category
+            let result = try? await NeteaseAPI.topPlaylists(
+                category: cat == "全部" ? "全部" : cat, offset: offset
+            )
+            guard isCurrent() else { return }
+            if let result {
+                let existing = Set(playlists.map(\.id))
+                playlists += result.playlists.filter { !existing.contains($0.id) }
+                offset += 50
+                hasMore = (result.more ?? false) && offset < 500
+            } else {
+                hasMore = false
+            }
+        }
+    }
+}
 
 private struct ClassicCategoryScrollMetrics: Equatable {
     var offset: CGFloat = 0

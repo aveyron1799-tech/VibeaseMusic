@@ -528,10 +528,7 @@ private struct LiquidGlassPlaylistRow: View {
                 Spacer(minLength: 4)
 
                 if isPlayingSource {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(activeDotColor)
-                        .symbolEffect(.variableColor.iterative, options: .repeating, isActive: isPlayingAudio)
+                    PlaybackBars.waveform(color: activeDotColor, height: 10.5, animating: isPlayingAudio)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                 } else if isSelected {
                     Circle()

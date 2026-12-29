@@ -11,6 +11,7 @@ public final class WindowManager: NSObject {
 
     /// Brings the main window to front and activates the application.
     public static func showMainWindow() {
+        ImmersiveStageController.shared.dismiss()
         NSApp.activate(ignoringOtherApps: true)
         if let window = shared.mainWindow {
             window.makeKeyAndOrderFront(nil)
@@ -144,6 +145,8 @@ struct WindowAccessor: NSViewRepresentable {
             WindowManager.shared.mainWindow = window
             window.delegate = MainWindowDelegate.shared
             window.isReleasedWhenClosed = false
+            if window.appearance != nil { window.appearance = nil }
+            SettingsManager.shared.applyAppearance()
             // The sidebar is a plain scroll view, so AppKit would hand initial
             // keyboard focus to the first toolbar button and ring it.
             window.initialFirstResponder = nil

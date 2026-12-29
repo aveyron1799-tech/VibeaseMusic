@@ -1,4 +1,3 @@
-// Classic theme: the original interface, kept intact alongside Washi.
 import SwiftUI
 
 /// Design tokens: color, radius, spacing, layout metrics.
@@ -18,13 +17,14 @@ enum ClassicTheme {
         static let standard: CGFloat = 8
         static let large: CGFloat = 12
         static let panel: CGFloat = 20
+        static let playerBar: CGFloat = 22
     }
 
     enum Layout {
         static let contentInset: CGFloat = 24
         static let cardSize: CGFloat = 160
         static let sidebarWidth: CGFloat = 220
-        static let playerBarHeight: CGFloat = 56
+        static let playerBarHeight: CGFloat = 62
         static let minWindowWidth: CGFloat = 1020
         static let minWindowHeight: CGFloat = 640
         static let defaultWindowWidth: CGFloat = 1200

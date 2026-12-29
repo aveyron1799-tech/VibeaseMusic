@@ -26,10 +26,7 @@ struct MenuBarStatusLabel: View {
                             .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
                     )
 
-                    Image(systemName: "waveform")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(waveformColor)
-                        .symbolEffect(.variableColor.iterative, options: .repeating)
+                    PlaybackBars.waveform(color: waveformColor, height: 12.5)
                 }
                 .frame(width: 52, height: 21)
                 .background {

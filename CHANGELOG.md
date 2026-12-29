@@ -6,6 +6,31 @@
 section the English bullets come first, followed by their Simplified Chinese
 counterparts. 段落格式：`## <版本号> - <日期>`，条目必须写成单行。
 
+## Unreleased
+
+### Added / 新增
+
+- Immersive full screen (⇧⌘F, or the expand button on the now-playing page): fills every connected display with native-resolution artwork, extra-large synced lyrics and an artwork-derived ambient backdrop; controls appear on pointer movement, displays stay awake while music plays, Esc exits
+- 全屏沉浸播放（⇧⌘F，或播放页右上角展开按钮）：铺满所有已连接的显示器，超清封面、超大同步歌词与取自封面的弥散背景；移动鼠标才浮现控制条，播放时阻止熄屏，按 Esc 退出
+
+### Fixed / 修复
+
+- The whole interface dropped to about half its frame rate whenever music was playing with two displays connected — the menu bar pill's waveform re-rendered every frame, and AppKit re-snapshotted the status item for the second menu bar each time; all repeating playback indicators now run in Core Animation
+- Synced lyrics stuttered on every line change because font size was animated inside a lazy stack, re-wrapping text each frame; lines are now laid out once and moved by render-server springs
+- Opening/closing the now-playing page from the player-bar artwork felt slow and rough — the whole page was rebuilt and repositioned by SwiftUI on every frame; the page now slides as one already-composited layer driven by the render server, its colors are ready on the first frame, and the motion settles about 40% sooner
+- "暂无歌词"/"纯音乐" sat at the middle of the window instead of the lyrics column; the note is now centered inside the lyrics area
+- 接双显示器播放音乐时整个界面帧率减半的问题 —— 菜单栏胶囊的波形动画每帧重绘，AppKit 每次都要为另一块屏的菜单栏重新截图；所有循环播放指示动画改由 Core Animation 执行
+- 歌词每次换行卡顿的问题 —— 旧实现在懒加载列表里对字号做动画，逐帧重新折行；现在每行只排版一次，位移由渲染服务端的弹簧动画完成
+- 从播放条封面展开/收起播放页偏慢且不顺 —— 旧实现每帧都由 SwiftUI 在主线程重建并移动整页；现在整页作为一张合成好的图层由渲染服务端推动，第一帧就带好封面与背景色，动画收稳也快了约四成
+- “暂无歌词 / 纯音乐”提示之前落在整个窗口正中，现在改为在右侧歌词区域内居中
+
+### Improved / 改进
+
+- The now-playing page is redesigned in the Clear Liquid Glass language shared with the player bar and menu bar player
+- Smoother scrolling on Home, Explore and track lists: shelves are no longer rebuilt as they scroll in, and rows and cards passing under a resting pointer no longer start hover animations
+- 沉浸式播放页按播放条、菜单栏播放器同一套透明液态玻璃语言重新设计
+- 首页、精选与歌曲列表滚动更流畅：卡片架滚入时不再重建，滚动中从光标下掠过的行与卡片不再触发悬停动画
+
 ## 0.1.9 - 2026-08-17
 
 ### Fixed / 修复

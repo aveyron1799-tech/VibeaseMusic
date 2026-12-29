@@ -1,6 +1,135 @@
-// Classic theme: the original interface, kept intact alongside Washi.
 import SwiftUI
 
+@MainActor
+@Observable
+final class HomeViewModel {
+    /// Shared so the loaded page survives sidebar switches (no skeleton flash).
+    static let shared = HomeViewModel()
+
+    enum State {
+        case idle, loading, loaded
+        case error(String)
+    }
+
+    /// The personalized radar family — global playlist IDs whose content is
+    /// generated per logged-in account (same list YesPlayMusic special-cases).
+    static let radarPlaylistIDs = [
+        3_136_952_023, // 私人雷达
+        2_829_883_282, // 华语私人雷达
+        2_829_816_518, // 欧美私人雷达
+        2_829_896_389, // 日系私人雷达
+    ]
+
+    struct RadarPlaylist: Identifiable, Hashable {
+        let id: Int
+        let title: String
+        let subtitle: String?
+        let coverURL: String?
+    }
+
+    var state: State = .idle
+    var recommendPlaylists: [PlaylistSummary] = []
+    var radarPlaylists: [RadarPlaylist] = []
+    var toplists: [ToplistItem] = []
+    var newAlbums: [AlbumSummary] = []
+    var topArtists: [ArtistSummary] = []
+    var dailyFirstCover: String?
+    private var loadedContext: String?
+    private var loadGeneration = 0
+
+    func load(loggedIn: Bool, userID: Int?) async {
+        let context = loggedIn ? "user:\(userID ?? 0)" : "guest"
+        if case .loaded = state, loadedContext == context { return }
+        loadGeneration += 1
+        let generation = loadGeneration
+        if loadedContext != context {
+            clearContent()
+        }
+        state = .loading
+
+        async let playlistsTask = fetchRecommendPlaylists(loggedIn: loggedIn)
+        async let toplistsTask = try? NeteaseAPI.toplists()
+        async let albumsTask = try? NeteaseAPI.newAlbums(limit: 20)
+        async let artistsTask = try? NeteaseAPI.topArtists()
+
+        let playlists = await playlistsTask
+        guard generation == loadGeneration else { return }
+        let loadedToplists = (await toplistsTask ?? []).filter {
+            [19_723_756, 3_779_629, 2_884_035, 3_778_678, 60198].contains($0.id)
+        }
+        let loadedAlbums = await albumsTask ?? []
+        let artists = await artistsTask ?? []
+        guard generation == loadGeneration else { return }
+        recommendPlaylists = playlists
+        toplists = loadedToplists
+        newAlbums = loadedAlbums
+        topArtists = Array(artists.shuffled().prefix(6))
+
+        if loggedIn {
+            async let dailyTask = try? NeteaseAPI.dailyRecommendSongs()
+            async let radarTask: Void = loadRadarPlaylists(generation: generation)
+            let daily = await dailyTask
+            await radarTask
+            guard generation == loadGeneration else { return }
+            if let daily {
+                dailyFirstCover = daily.first?.album.picUrl
+            }
+        }
+
+        loadedContext = context
+        state = playlists.isEmpty && newAlbums.isEmpty ? .error(String(localized: "网络连接失败")) : .loaded
+    }
+
+    func reload(loggedIn: Bool, userID: Int?) async {
+        state = .idle
+        await load(loggedIn: loggedIn, userID: userID)
+    }
+
+    private func loadRadarPlaylists(generation: Int) async {
+        let briefs = await withTaskGroup(of: (Int, NeteaseAPI.PlaylistBrief.Body?).self) { group in
+            for id in Self.radarPlaylistIDs {
+                group.addTask {
+                    (id, try? await NeteaseAPI.playlistBrief(id: id))
+                }
+            }
+            var byID: [Int: NeteaseAPI.PlaylistBrief.Body] = [:]
+            for await (id, brief) in group {
+                if let brief { byID[id] = brief }
+            }
+            return byID
+        }
+        guard generation == loadGeneration else { return }
+        radarPlaylists = Self.radarPlaylistIDs.compactMap { id in
+            guard let brief = briefs[id] else { return nil }
+            // Names arrive as "今天从《…》听起|私人雷达" — split into title/subtitle.
+            let parts = (brief.name ?? "").components(separatedBy: "|")
+            let title = parts.count > 1 ? parts.last! : (brief.name ?? String(localized: "雷达歌单"))
+            let subtitle = parts.count > 1 ? parts.dropLast().joined(separator: "|") : nil
+            return RadarPlaylist(id: id, title: title, subtitle: subtitle, coverURL: brief.coverImgUrl)
+        }
+    }
+
+    private func clearContent() {
+        recommendPlaylists = []
+        radarPlaylists = []
+        toplists = []
+        newAlbums = []
+        topArtists = []
+        dailyFirstCover = nil
+    }
+
+    private func fetchRecommendPlaylists(loggedIn: Bool) async -> [PlaylistSummary] {
+        if loggedIn {
+            async let recommend = try? NeteaseAPI.recommendResource()
+            async let personalized = try? NeteaseAPI.personalizedPlaylists(limit: 30)
+            let head = await recommend ?? []
+            let tail = await personalized ?? []
+            var seen = Set<Int>()
+            return (head + tail).filter { seen.insert($0.id).inserted }
+        }
+        return (try? await NeteaseAPI.personalizedPlaylists(limit: 30)) ?? []
+    }
+}
 
 struct ClassicHomeView: View {
     let scrollToTopRequest: Int
@@ -61,7 +190,10 @@ struct ClassicHomeView: View {
     }
 
     private var loadedBody: some View {
-        LazyVStack(alignment: .leading, spacing: 34) {
+        // Not lazy: there are only a handful of shelves, and a lazy stack rebuilds
+        // each one (an NSScrollView hosting a dozen cards) every time it scrolls
+        // back in, which costs several frames.
+        VStack(alignment: .leading, spacing: 34) {
             featureCards
                 .padding(.top, 8)
 

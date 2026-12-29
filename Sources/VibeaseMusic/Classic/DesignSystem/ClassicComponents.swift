@@ -195,7 +195,6 @@ struct ClassicQualityTag: View {
 // MARK: - Hover play overlay
 
 struct ClassicPlayOverlayButton: View {
-    var visible: Bool
     var size: CGFloat = 40
     let action: () -> Void
 
@@ -210,11 +209,6 @@ struct ClassicPlayOverlayButton: View {
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
         }
         .buttonStyle(.classicPressable)
-        .opacity(visible ? 1 : 0)
-        .allowsHitTesting(visible)
-        .accessibilityHidden(!visible)
-        .scaleEffect(visible ? 1 : 0.7)
-        .animation(ClassicAnimation.spring, value: visible)
     }
 }
 
@@ -222,89 +216,155 @@ struct ClassicPlayOverlayButton: View {
 
 /// Scrolls text horizontally when it overflows, with faded edges.
 ///
-/// The scroll position is derived from the clock (`TimelineView`) instead of a
-/// `repeatForever` state animation. A repeating animation can't be cancelled
-/// reliably: when the track changed, the old loop kept the label parked
-/// off-screen and the title showed up blank.
+/// Text that fits is a plain `Text`. Overflowing text loops as a Core Animation
+/// translation keyed to the string, so it keeps the display's refresh rate
+/// without re-evaluating SwiftUI every frame, and a new title always restarts
+/// from its first character.
 struct ClassicMarqueeText: View {
     let text: String
     var font: Font = .system(size: 13, weight: .medium)
 
     @State private var textWidth: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
-    @State private var startDate = Date()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let gap: CGFloat = 32
-    private let speed: Double = 24        // points per second
-    private let startDelay: Double = 1.6  // seconds before scrolling begins
 
-    private var needsMarquee: Bool { textWidth > containerWidth + 1 }
-    private var shouldScroll: Bool {
-        needsMarquee && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    }
+    private var overflows: Bool { containerWidth > 0 && textWidth > containerWidth + 1 }
 
     var body: some View {
-        GeometryReader { geo in
-            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !shouldScroll)) { context in
-                let offset = scrollOffset(at: context.date)
-                HStack(spacing: gap) {
-                    marqueeLabel
-                    if needsMarquee {
-                        marqueeLabel
-                    }
-                }
-                .offset(x: offset)
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
-                .clipped()
-                .mask(edgeFadeMask(scrolling: offset < 0))
-            }
-            .onAppear { containerWidth = geo.size.width }
-            .onChange(of: geo.size.width) { _, newValue in
-                if abs(containerWidth - newValue) >= 1 {
-                    containerWidth = newValue
+        Color.clear
+            .overlay(alignment: .leading) {
+                if overflows, !reduceMotion {
+                    MarqueeTicker(
+                        identity: text,
+                        distance: textWidth + gap,
+                        content: HStack(spacing: gap) {
+                            label.fixedSize()
+                            label.fixedSize()
+                        }
+                    )
+                    .accessibilityElement()
+                    .accessibilityLabel(text)
+                } else {
+                    label
                 }
             }
-        }
-        .onChange(of: text) { startDate = Date() }
-        .onChange(of: needsMarquee) { startDate = Date() }
-        .background(
-            Text(text)
-                .font(font)
-                .fixedSize()
-                .hidden()
-                .background(
-                    GeometryReader { geo in
-                        Color.clear.onAppear { textWidth = geo.size.width }
-                            .onChange(of: geo.size.width) { _, newValue in textWidth = newValue }
-                    }
-                )
-        )
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+            .background(
+                label
+                    .fixedSize()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
+            )
     }
 
-    private var marqueeLabel: some View {
+    private var label: some View {
         Text(text)
             .font(font)
             .lineLimit(1)
-            .fixedSize()
+    }
+}
+
+private struct MarqueeTicker<Content: View>: NSViewRepresentable {
+    let identity: String
+    let distance: CGFloat
+    let content: Content
+
+    func makeNSView(context: Context) -> MarqueeTickerView {
+        let view = MarqueeTickerView()
+        update(view, context: context)
+        return view
     }
 
-    private func scrollOffset(at date: Date) -> CGFloat {
-        guard shouldScroll else { return 0 }
-        let elapsed = date.timeIntervalSince(startDate) - startDelay
-        let distance = Double(textWidth + gap)
-        guard elapsed > 0, distance > 0 else { return 0 }
-        return -CGFloat((elapsed * speed).truncatingRemainder(dividingBy: distance))
+    func updateNSView(_ view: MarqueeTickerView, context: Context) {
+        update(view, context: context)
     }
 
-    private func edgeFadeMask(scrolling: Bool) -> some View {
-        LinearGradient(
-            stops: [
-                .init(color: scrolling ? .clear : .black, location: 0),
-                .init(color: .black, location: scrolling ? 0.06 : 0),
-                .init(color: .black, location: needsMarquee ? 0.94 : 1),
-                .init(color: needsMarquee ? .clear : .black, location: 1),
-            ],
-            startPoint: .leading, endPoint: .trailing
-        )
+    private func update(_ view: MarqueeTickerView, context: Context) {
+        // A nested hosting view does not inherit foreground style or color scheme.
+        view.setContent(AnyView(content.environment(\.self, context.environment)))
+        view.run(identity: identity, distance: distance)
+    }
+}
+
+private final class MarqueeTickerView: NSView {
+    private let host = NSHostingView(rootView: AnyView(EmptyView()))
+    private let fade = CAGradientLayer()
+    private var identity: String?
+    private var distance: CGFloat = 0
+
+    private let pointsPerSecond: Double = 24
+    private let startDelay: Double = 1.6
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        host.wantsLayer = true
+        host.sizingOptions = [.intrinsicContentSize]
+        addSubview(host)
+        fade.startPoint = CGPoint(x: 0, y: 0.5)
+        fade.endPoint = CGPoint(x: 1, y: 0.5)
+        fade.colors = [NSColor.clear, .black, .black, .clear].map(\.cgColor)
+        fade.locations = [0, 0, 0.94, 1]
+        layer?.mask = fade
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func setContent(_ content: AnyView) {
+        host.rootView = content
+        needsLayout = true
+    }
+
+    func run(identity: String, distance: CGFloat) {
+        guard identity != self.identity || abs(distance - self.distance) > 0.5 else { return }
+        self.identity = identity
+        self.distance = distance
+        restart()
+    }
+
+    override func layout() {
+        super.layout()
+        let size = host.fittingSize
+        host.frame = NSRect(x: 0, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fade.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { restart() }
+    }
+
+    private func restart() {
+        guard let layer = host.layer, distance > 0, window != nil else { return }
+        let begin = layer.convertTime(CACurrentMediaTime(), from: nil) + startDelay
+
+        let scroll = CABasicAnimation(keyPath: "transform.translation.x")
+        scroll.fromValue = 0
+        scroll.toValue = -distance
+        scroll.duration = Double(distance) / pointsPerSecond
+        scroll.beginTime = begin
+        scroll.repeatCount = .infinity
+        scroll.isRemovedOnCompletion = false
+        layer.add(scroll, forKey: "marquee")
+
+        // The leading edge only fades once the first character starts leaving.
+        let lead = CABasicAnimation(keyPath: "locations")
+        lead.fromValue = [0, 0, 0.94, 1]
+        lead.toValue = [0, 0.06, 0.94, 1]
+        lead.duration = 0.3
+        lead.beginTime = begin
+        lead.fillMode = .forwards
+        lead.isRemovedOnCompletion = false
+        fade.add(lead, forKey: "marquee")
     }
 }

@@ -91,16 +91,12 @@ enum NeteaseAPI {
         try await weapi(LikelistResponse.self, "/song/like/get", ["uid": uid]).ids
     }
 
+    /// Through the eapi as the desktop client, as mygo-cloudmusic likes a
+    /// song: the web API answers "当前环境异常，已取消喜欢" to a client its
+    /// risk control does not recognize, and the heart goes back.
     static func likeTrack(id: Int, like: Bool) async throws {
-        do {
-            let resp = try await weapi(CodeOnly.self, "/radio/like?alg=itembased&trackId=\(id)&time=3",
-                                       ["trackId": id, "like": like])
-            guard resp.code == 200 else {
-                throw NeteaseAPIError.business(code: resp.code, message: String(localized: "操作失败，专辑下架或版权锁定"))
-            }
-        } catch NeteaseAPIError.business(let code, let message) {
-            throw NeteaseAPIError.business(code: code, message: message ?? String(localized: "操作失败，专辑下架或版权锁定"))
-        }
+        _ = try await eapi(CodeOnly.self, "/radio/like",
+                           ["alg": "itembased", "trackId": String(id), "like": like ? "true" : "false", "time": "3"])
         APICache.shared.invalidate(prefix: "playlist:")
     }
 

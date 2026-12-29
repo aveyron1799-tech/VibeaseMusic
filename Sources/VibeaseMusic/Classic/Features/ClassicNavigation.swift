@@ -1,7 +1,49 @@
-// Classic theme: the original interface, kept intact alongside Washi.
 import SwiftUI
 
+struct OpenLoginAction: Equatable {
+    static let empty = OpenLoginAction(id: UUID(uuidString: "00000000-0000-0000-0000-000000000000")!) {}
+
+    let id: UUID
+    private let handler: () -> Void
+
+    init(id: UUID, _ handler: @escaping () -> Void) {
+        self.id = id
+        self.handler = handler
+    }
+
+    func callAsFunction() {
+        handler()
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+    }
+}
+
+enum SidebarItem: Hashable {
+    case home
+    case explore
+    case fm
+    case likedSongs
+    case daily
+    case recents
+    case collections
+    case cloud
+    case playlist(Int)
+}
+
+enum Destination: Hashable {
+    case playlist(Int)
+    case album(Int)
+    case artist(Int)
+    case artistAlbums(Int, String)
+    case daily
+    case toplists
+    case search(String)
+}
+
 extension EnvironmentValues {
+    @Entry var openLogin = OpenLoginAction.empty
     /// Leading safe-area inset reserved for the floating Clear Liquid Glass sidebar.
     @Entry var classicSidebarLeadingInset: CGFloat = 0
     /// True while the user is actively dragging the sidebar resize handle (disables spring lag).

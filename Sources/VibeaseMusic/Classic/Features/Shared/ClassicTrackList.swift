@@ -67,16 +67,8 @@ struct ClassicTrackRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if style == .full {
-                NavigationLink(value: Destination.album(track.album.id)) {
-                    Text(track.album.name)
-                        .font(.system(size: 12))
-                        .foregroundStyle(isHoveringAlbum ? .primary : .secondary)
-                        .underline(isHoveringAlbum)
-                        .lineLimit(1)
-                }
-                .buttonStyle(.plain)
-                .onHover { isHoveringAlbum = $0 }
-                .frame(maxWidth: 220, alignment: .leading)
+                albumLabel
+                    .frame(maxWidth: 220, alignment: .leading)
             }
 
             if let reason = playability.reason {
@@ -107,13 +99,33 @@ struct ClassicTrackRow: View {
                 .fill(isHovering ? Color.primary.opacity(0.06) : .clear)
         )
         .contentShape(Rectangle())
-        .onHover { hovering in
+        .onSettledHover { hovering in
             withAnimation(ClassicAnimation.quick) { isHovering = hovering }
         }
         .onTapGesture(count: 2) {
             if isPlayable { onPlay() }
         }
         .contextMenu { contextMenuItems }
+    }
+
+    /// A fast scroll builds dozens of rows per second, and the album link and like
+    /// button are a sizeable share of each. They only exist while the pointer is on
+    /// the row; the context menu offers the same actions without it.
+    @ViewBuilder
+    private var albumLabel: some View {
+        let label = Text(track.album.name)
+            .font(.system(size: 12))
+            .foregroundStyle(isHoveringAlbum ? .primary : .secondary)
+            .underline(isHoveringAlbum)
+            .lineLimit(1)
+        if isHovering {
+            NavigationLink(value: Destination.album(track.album.id)) { label }
+                .buttonStyle(.plain)
+                .onHover { isHoveringAlbum = $0 }
+                .onDisappear { isHoveringAlbum = false }
+        } else {
+            label
+        }
     }
 
     @ViewBuilder
@@ -140,17 +152,20 @@ struct ClassicTrackRow: View {
     private var likeAndDuration: some View {
         HStack(spacing: 8) {
             let liked = account.isLiked(track.id)
-            Button {
-                Task { await account.toggleLike(trackID: track.id) }
-            } label: {
-                Image(systemName: liked ? "heart.fill" : "heart")
-                    .font(.system(size: 12))
-                    .foregroundStyle(liked ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.secondary))
+            ZStack {
+                if liked || isHovering {
+                    Button {
+                        Task { await account.toggleLike(trackID: track.id) }
+                    } label: {
+                        Image(systemName: liked ? "heart.fill" : "heart")
+                            .font(.system(size: 12))
+                            .foregroundStyle(liked ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.secondary))
+                    }
+                    .buttonStyle(.classicPressable)
+                    .transition(.opacity)
+                }
             }
-            .buttonStyle(.classicPressable)
-            .opacity(liked || isHovering ? 1 : 0)
-            .allowsHitTesting(liked || isHovering)
-            .accessibilityHidden(!(liked || isHovering))
+            .frame(width: 14)
 
             Text(track.durationText)
                 .font(.system(size: 11.5).monospacedDigit())
@@ -216,19 +231,15 @@ struct ClassicPlayingIndicator: View {
     var animating: Bool
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 20, paused: !animating)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 2) {
-                ForEach(0..<4, id: \.self) { i in
-                    let phase = t * 2.4 + Double(i) * 0.9
-                    let height: CGFloat = animating ? 4 + 8 * abs(sin(phase)) : 4
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(ClassicTheme.accent)
-                        .frame(width: 2.5, height: height)
-                }
-            }
-            .frame(height: 14, alignment: .center)
-        }
+        PlaybackBars(
+            motion: .level,
+            color: ClassicTheme.accent,
+            barWidth: 2.5,
+            spacing: 2,
+            heights: [12, 12, 12, 12],
+            animating: animating
+        )
+        .frame(height: 14)
     }
 }
 

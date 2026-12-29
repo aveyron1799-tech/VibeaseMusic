@@ -1,40 +1,103 @@
-// Classic theme: the original interface, kept intact alongside Washi.
 import SwiftUI
 
+/// Floating Clear Liquid Glass bottom player bar aligned with the menu bar
+/// player's optical language: zero accent color, bare-glyph transport controls,
+/// plump grooved sliders, concentric corner radii, and an optional artwork-driven
+/// diffused gradient backdrop controlled independently in Settings.
 struct ClassicPlayerBar: View {
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.classicSidebarLeadingInset) private var sidebarLeadingInset
     @Environment(\.classicSidebarResizing) private var isResizing
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var isHoveringCover = false
+    @State private var volumeBeforeMute: Float = 0.8
+    @State private var diffusedPalette: ArtworkDiffusedPalette = .fallback
+
     private var isDark: Bool { colorScheme == .dark }
+    private var isDiffused: Bool { settings.playerBarDiffusedGradient }
+    private var controlPalette: LiquidGlassControlPalette {
+        LiquidGlassControlPalette(isDark: isDark, diffused: isDiffused)
+    }
+
+    private var glassTint: Color {
+        if isDiffused {
+            return isDark
+                ? Color(white: 0.06).opacity(0.32)
+                : Color.white.opacity(0.52)
+        }
+        // Match ClassicSidebarView's strictly achromatic neutral crystal tint.
+        return isDark
+            ? Color(white: 0.08).opacity(0.52)
+            : Color.white.opacity(0.56)
+    }
 
     var body: some View {
-        let radius = ClassicTheme.Layout.playerBarHeight / 2
+        let radius = ClassicTheme.Radius.playerBar
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         GeometryReader { proxy in
-            let compact = proxy.size.width < 840
-            // Keep at least ~240pt for the center scrubber even on 1020pt window + 280pt sidebar.
-            let maxSide = max(172, (proxy.size.width - 28 - 24 - 244) / 2)
-            let sideWidth = min(compact ? 216 : 280, maxSide)
+            let barWidth = proxy.size.width
+            let showInlineVolume = barWidth >= 840
+            let showQualityBadge = barWidth >= 900
+            let maxSide = max(180, (barWidth - 24 - 24 - 260) / 2)
+            let sideWidth = min(showInlineVolume ? 268 : 210, maxSide)
+
             HStack(spacing: 12) {
                 songInfoSection
                     .frame(width: sideWidth, alignment: .leading)
                 centerSection
                     .frame(maxWidth: .infinity)
-                optionsSection(compact: compact)
-                    .frame(width: sideWidth, alignment: .trailing)
+                optionsSection(
+                    showInlineVolume: showInlineVolume,
+                    showQualityBadge: showQualityBadge
+                )
+                .frame(width: sideWidth, alignment: .trailing)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 10)
         }
         .frame(height: ClassicTheme.Layout.playerBarHeight)
         .background {
-            ClearLiquidGlassBacking(
-                cornerRadius: radius,
-                tint: isDark ? Color(white: 0.08).opacity(0.54) : Color.white.opacity(0.60)
-            )
+            ZStack {
+                // 1. Native pure Clear Liquid Glass refraction backing
+                ClearLiquidGlassBacking(cornerRadius: radius, tint: glassTint)
+
+                // 2. Optional artwork-driven diffused mesh gradient (toggleable in Settings)
+                if isDiffused {
+                    DiffusedGlassGradientBackdrop(
+                        palette: diffusedPalette,
+                        cornerRadius: radius,
+                        meshOpacity: isDark ? 0.46 : 0.26,
+                        highlightOpacity: isDark ? 0.24 : 0.20,
+                        accentOpacity: isDark ? 0.30 : 0.22
+                    )
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+
+                    // Soft light-mode veil preserves watercolor tint while keeping dark glyphs crisp.
+                    if !isDark {
+                        shape
+                            .fill(Color.white.opacity(0.18))
+                            .allowsHitTesting(false)
+                    }
+                }
+
+                // 3. Neutral crystalline diagonal catch-light matching ClassicSidebarView
+                LinearGradient(
+                    stops: [
+                        .init(color: .white.opacity(isDark ? 0.045 : 0.48), location: 0.0),
+                        .init(color: .white.opacity(isDark ? 0.015 : 0.14), location: 0.24),
+                        .init(color: .clear, location: 0.54),
+                        .init(color: .white.opacity(isDark ? 0.02 : 0.16), location: 1.0),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .clipShape(shape)
+                .allowsHitTesting(false)
+            }
         }
         .clipShape(shape)
         .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
@@ -47,232 +110,346 @@ struct ClassicPlayerBar: View {
                 yOffset: 6
             )
         }
-        .padding(.leading, sidebarLeadingInset > 0 ? sidebarLeadingInset + 14 : 16)
-        .padding(.trailing, 16)
+        .padding(.leading, sidebarLeadingInset > 0 ? sidebarLeadingInset + 10 : 12)
+        .padding(.trailing, 12)
         .padding(.bottom, 10)
-        .background(alignment: .bottom) { bottomFade }
+        .animation(.easeInOut(duration: 0.35), value: isDiffused)
         .animation(isResizing ? nil : .spring(response: 0.26, dampingFraction: 0.90), value: sidebarLeadingInset)
+        .task(id: "\(player.currentTrack?.album.picUrl ?? "")-\(isDiffused)") {
+            guard isDiffused else { return }
+            await loadDiffusedPalette()
+        }
     }
 
-    // MARK: - Left: artwork + titles + like
+    private func loadDiffusedPalette() async {
+        // Share the exact 160px cache key with MenuBarPlayerView to avoid duplicate extraction.
+        guard let url = player.currentTrack?.album.picUrl?.resizedImageURL(160) else {
+            withAnimation(.easeInOut(duration: 0.55)) {
+                diffusedPalette = .fallback
+            }
+            return
+        }
+        let cacheKey = url.absoluteString
+        if let cached = ArtworkDiffusedPalette.cached(for: cacheKey) {
+            withAnimation(.easeInOut(duration: 0.55)) {
+                diffusedPalette = cached
+            }
+            return
+        }
+        if let image = await ImageCache.shared.image(for: url) {
+            let extracted = await ArtworkDiffusedPalette.extractAsync(from: image, cacheKey: cacheKey)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.65)) {
+                diffusedPalette = extracted
+            }
+        }
+    }
+
+    // MARK: - Left: concentric cover + titles + achromatic actions
 
     private var songInfoSection: some View {
-        HStack(spacing: 10) {
+        let p = controlPalette
+        return HStack(spacing: 10) {
             artworkButton
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    ClassicMarqueeText(text: player.currentTrack?.name ?? String(localized: "未在播放"))
-                        .frame(height: 17)
-                        .help(player.currentTrack?.name ?? String(localized: "未在播放"))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    ClassicMarqueeText(
+                        text: player.currentTrack?.name ?? String(localized: "未在播放"),
+                        font: .system(size: 13, weight: .semibold)
+                    )
+                    .foregroundStyle(p.base.opacity(p.primaryOpacity))
+                    .shadow(color: p.glyphShadowColor, radius: p.glyphShadowRadius, y: 0.5)
+                    .frame(height: 17)
+                    .help(player.currentTrack?.name ?? String(localized: "未在播放"))
+
                     if player.currentTrack?.fee == 1 {
-                        ClassicVIPBadge()
+                        GlassMicroBadge(text: "VIP", diffused: isDiffused)
                     }
                 }
                 Text(player.currentTrack?.artistNames ?? "VibeaseMusic")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(p.base.opacity(p.secondaryOpacity))
+                    .shadow(color: p.glyphShadowColor, radius: p.glyphShadowRadius * 0.75, y: 0.5)
                     .lineLimit(1)
                     .help(player.currentTrack?.artistNames ?? "VibeaseMusic")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
             if let track = player.currentTrack {
                 HStack(spacing: 2) {
-                    ClassicLikeButton(trackID: track.id)
-                    ClassicAddToPlaylistButton(track: track)
+                    LiquidGlassHeartButton(trackID: track.id, size: 14, hitSize: 28, diffused: isDiffused)
+                    ClassicAddToPlaylistButton(track: track, size: 13.5)
                 }
             }
         }
     }
 
     private var artworkButton: some View {
-        Button {
+        // Concentric with the 22pt outer bar radius: (62 - 42) / 2 = 10pt inset → 12pt cover radius.
+        let coverShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let p = controlPalette
+
+        return Button {
             guard player.hasCurrentTrack else { return }
-            withAnimation(ClassicAnimation.smooth) {
-                player.showNowPlaying = true
-            }
+            player.showNowPlaying = true
         } label: {
-            CachedAsyncImage(url: player.currentTrack?.album.picUrl?.resizedImageURL(128))
-                .frame(width: 38, height: 38)
-                .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.small, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: ClassicTheme.Radius.small, style: .continuous)
-                        .strokeBorder(.primary.opacity(0.1), lineWidth: 0.5)
+            CachedAsyncImage(url: player.currentTrack?.album.picUrl?.resizedImageURL(128)) {
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            p.base.opacity(isDark ? 0.12 : 0.07),
+                            p.base.opacity(isDark ? 0.05 : 0.03),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Image(systemName: "music.note")
+                        .font(.system(size: 16, weight: .light))
+                        .foregroundStyle(p.base.opacity(isDark ? 0.45 : 0.35))
+                }
+            }
+            .frame(width: 42, height: 42)
+            .clipShape(coverShape)
+            .overlay(
+                coverShape.strokeBorder(
+                    LinearGradient(
+                        colors: isDark
+                            ? [.white.opacity(0.36), .white.opacity(0.10)]
+                            : [.white.opacity(0.88), .black.opacity(0.10)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.6
                 )
-                .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
+            )
+            .shadow(color: .black.opacity(isDark ? 0.26 : 0.14), radius: 6, y: 2.5)
+            .scaleEffect(isHoveringCover && player.hasCurrentTrack ? 1.04 : 1.0)
+            .animation(.spring(response: 0.34, dampingFraction: 0.80), value: isHoveringCover)
         }
-        .buttonStyle(.classicPressable)
+        .buttonStyle(.plain)
         .disabled(!player.hasCurrentTrack)
+        .onHover { isHoveringCover = $0 }
         .help("打开播放页")
+        // Have the page's colors ready before it is opened.
+        .task(id: player.currentTrack?.album.picUrl) {
+            guard let artworkURL = player.currentTrack?.album.picUrl else { return }
+            _ = await ImmersiveBackdropArtwork.load(for: artworkURL)
+        }
     }
 
-    // MARK: - Center: transport + scrubber
+    // MARK: - Center: bare-glyph transport + plump scrubber
 
     private var centerSection: some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 10) {
+        let p = controlPalette
+        return VStack(spacing: 2) {
+            HStack(spacing: 14) {
                 if player.isFMMode {
-                    ClassicPlayerIconButton(icon: "trash", size: 12) {
+                    LiquidGlassBareGlyphButton(
+                        systemName: "trash",
+                        size: 13,
+                        weight: .medium,
+                        hitSize: 26,
+                        diffused: isDiffused
+                    ) {
                         player.fmTrash()
                     }
                     .help("不喜欢，换一首")
                 } else {
-                    ClassicPlayerIconButton(
-                        icon: "shuffle", size: 12,
-                        isActive: player.shuffleEnabled
+                    LiquidGlassBareGlyphButton(
+                        systemName: "shuffle",
+                        size: 13,
+                        weight: .medium,
+                        hitSize: 26,
+                        isActive: player.shuffleEnabled,
+                        showActiveDot: true,
+                        diffused: isDiffused
                     ) {
                         player.toggleShuffle()
                     }
                     .help("随机播放")
                 }
 
-                ClassicPlayerIconButton(icon: "backward.fill", size: 14, disabled: !player.hasCurrentTrack || player.isFMMode) {
-                    player.previous()
-                }
+                HStack(spacing: 14) {
+                    LiquidGlassBareGlyphButton(
+                        systemName: "backward.end.fill",
+                        size: 14.5,
+                        weight: .semibold,
+                        hitSize: 28,
+                        disabled: !player.hasCurrentTrack || player.isFMMode,
+                        prominent: true,
+                        diffused: isDiffused
+                    ) {
+                        player.previous()
+                    }
+                    .help("上一首")
 
-                playPauseButton
+                    LiquidGlassPlayPauseButton(
+                        isPlaying: player.isPlaying,
+                        isBuffering: player.isBuffering,
+                        enabled: player.hasCurrentTrack,
+                        size: 19.5,
+                        hitSize: 34,
+                        diffused: isDiffused
+                    ) {
+                        player.togglePlayPause()
+                    }
+                    .help(player.isPlaying ? "暂停" : "播放")
 
-                ClassicPlayerIconButton(icon: "forward.fill", size: 14, disabled: !player.hasCurrentTrack) {
-                    player.next()
+                    LiquidGlassBareGlyphButton(
+                        systemName: "forward.end.fill",
+                        size: 14.5,
+                        weight: .semibold,
+                        hitSize: 28,
+                        disabled: !player.hasCurrentTrack,
+                        prominent: true,
+                        diffused: isDiffused
+                    ) {
+                        player.next()
+                    }
+                    .help("下一首")
                 }
 
                 if player.isFMMode {
-                    Image(systemName: "wave.3.right.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ClassicTheme.accent)
+                    Image(systemName: "wind")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.base.opacity(p.activeIconOpacity))
+                        .shadow(color: p.glyphShadowColor, radius: p.glyphShadowRadius, y: 1)
                         .frame(width: 26, height: 26)
                         .help("私人漫游中")
                 } else {
-                    ClassicPlayerIconButton(
-                        icon: player.repeatMode == .one ? "repeat.1" : "repeat", size: 12,
-                        isActive: player.repeatMode != .off
+                    LiquidGlassBareGlyphButton(
+                        systemName: player.repeatMode == .one ? "repeat.1" : "repeat",
+                        size: 13,
+                        weight: .medium,
+                        hitSize: 26,
+                        isActive: player.repeatMode != .off,
+                        showActiveDot: true,
+                        diffused: isDiffused
                     ) {
                         player.cycleRepeatMode()
                     }
                     .help("循环模式")
                 }
             }
-            ClassicScrubberLane()
+            .frame(height: 32)
+
+            ClassicScrubberLane(diffused: isDiffused)
         }
         .padding(.vertical, 4)
-        .opacity(player.hasCurrentTrack ? 1 : 0.5)
+        .opacity(player.hasCurrentTrack ? 1 : 0.55)
     }
 
-    private var playPauseButton: some View {
-        Button {
-            player.togglePlayPause()
-        } label: {
-            ZStack {
-                Circle()
-                    .fill(ClassicTheme.accentGradient)
-                    .frame(width: 30, height: 30)
-                    .shadow(color: ClassicTheme.accent.opacity(0.35), radius: 5, y: 1)
-                if player.isBuffering && player.isPlaying {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white)
-                        .scaleEffect(0.7)
-                } else {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .offset(x: player.isPlaying ? 0 : 1)
-                        .contentTransition(.symbolEffect(.replace))
-                }
-            }
-        }
-        .buttonStyle(.classicPressable)
-        .disabled(!player.hasCurrentTrack)
-        .padding(.horizontal, 2)
-    }
+    // MARK: - Right: quality badge / panels / inline or popover volume
 
-    // MARK: - Right: quality / panels / volume
-
-    private func optionsSection(compact: Bool) -> some View {
-        HStack(spacing: 7) {
-            if !compact, let level = player.servedQuality,
+    private func optionsSection(showInlineVolume: Bool, showQualityBadge: Bool) -> some View {
+        HStack(spacing: 4) {
+            if showQualityBadge, let level = player.servedQuality,
                let quality = AudioQuality(rawValue: level) {
-                ClassicQualityTag(text: quality.badge)
-                    .padding(.trailing, 2)
-            } else if !compact, player.unblockSource != nil {
-                ClassicQualityTag(text: String(localized: "音源"))
-                    .padding(.trailing, 2)
+                GlassMicroBadge(text: quality.badge, diffused: isDiffused)
+                    .padding(.trailing, 3)
+            } else if showQualityBadge, player.unblockSource != nil {
+                GlassMicroBadge(text: String(localized: "音源"), diffused: isDiffused)
+                    .padding(.trailing, 3)
                     .help("来自 \(player.unblockSource ?? "")")
             }
-            ClassicPlayerIconButton(
-                icon: "quote.bubble", size: 13,
-                isActive: player.activePanel == .lyrics
+
+            LiquidGlassBareGlyphButton(
+                systemName: player.activePanel == .lyrics ? "quote.bubble.fill" : "quote.bubble",
+                size: 13,
+                hitSize: 28,
+                isActive: player.activePanel == .lyrics,
+                showActiveDot: true,
+                diffused: isDiffused
             ) {
                 player.activePanel = player.activePanel == .lyrics ? nil : .lyrics
             }
             .help("歌词")
-            ClassicPlayerIconButton(
-                icon: "inset.filled.bottomthird.square", size: 13,
-                isActive: SettingsManager.shared.showDesktopLyrics
+
+            LiquidGlassBareGlyphButton(
+                systemName: settings.showDesktopLyrics ? "captions.bubble.fill" : "captions.bubble",
+                size: 13,
+                hitSize: 28,
+                isActive: settings.showDesktopLyrics,
+                showActiveDot: true,
+                diffused: isDiffused
             ) {
-                SettingsManager.shared.showDesktopLyrics.toggle()
+                settings.showDesktopLyrics.toggle()
             }
             .help("桌面歌词")
-            ClassicPlayerIconButton(
-                icon: "list.bullet", size: 13,
-                isActive: player.activePanel == .queue
+
+            LiquidGlassBareGlyphButton(
+                systemName: "list.bullet",
+                size: 13,
+                hitSize: 28,
+                isActive: player.activePanel == .queue,
+                showActiveDot: true,
+                diffused: isDiffused
             ) {
                 player.activePanel = player.activePanel == .queue ? nil : .queue
             }
             .help("播放队列")
-            ClassicVolumeControl()
-        }
-    }
 
-    private var bottomFade: some View {
-        LinearGradient(
-            colors: [
-                Color(nsColor: .windowBackgroundColor).opacity(0),
-                Color(nsColor: .windowBackgroundColor).opacity(0.25),
-            ],
-            startPoint: .top, endPoint: .bottom
-        )
-        .frame(height: 50)
-        .padding(.leading, sidebarLeadingInset)
-        .allowsHitTesting(false)
+            if showInlineVolume {
+                PlayerBarInlineVolumeControl(
+                    volumeBeforeMute: $volumeBeforeMute,
+                    diffused: isDiffused
+                )
+                .padding(.leading, 4)
+                .padding(.trailing, 4)
+            } else {
+                ClassicVolumeControl(diffused: isDiffused)
+            }
+        }
     }
 }
 
-// MARK: - Icon button
+// MARK: - Achromatic Micro Badge (Quality / VIP)
+
+struct GlassMicroBadge: View {
+    let text: String
+    var diffused: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let fill = isDark ? Color.white.opacity(diffused ? 0.14 : 0.10) : Color.black.opacity(0.065)
+        let stroke = isDark ? Color.white.opacity(0.22) : Color.black.opacity(0.11)
+        let fg = isDark ? Color.white.opacity(0.82) : Color.black.opacity(0.68)
+
+        Text(text)
+            .font(.system(size: 8.5, weight: .semibold))
+            .tracking(0.3)
+            .foregroundStyle(fg)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(fill))
+            .overlay(Capsule().strokeBorder(stroke, lineWidth: 0.6))
+    }
+}
+
+// MARK: - Icon button (shared with ClassicAddToPlaylistButton)
 
 struct ClassicPlayerIconButton: View {
     let icon: String
-    var size: CGFloat = 14
+    var size: CGFloat = 13.5
     var isActive = false
     var disabled = false
     let action: () -> Void
 
-    @State private var isHovering = false
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(SettingsManager.self) private var settings
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: size, weight: .medium))
-                .foregroundStyle(isActive ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.primary))
-                .frame(width: 26, height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(backgroundColor)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.classicPressable)
-        .disabled(disabled)
-        .opacity(disabled ? 0.35 : 1)
-        .onHover { isHovering = $0 }
-        .animation(ClassicAnimation.quick, value: isHovering)
-    }
-
-    private var backgroundColor: Color {
-        let base: Color = colorScheme == .dark ? .white : .black
-        if isHovering, !disabled { return base.opacity(0.08) }
-        if isActive { return base.opacity(0.05) }
-        return .clear
+        LiquidGlassBareGlyphButton(
+            systemName: icon,
+            size: size,
+            hitSize: 28,
+            isActive: isActive,
+            showActiveDot: true,
+            disabled: disabled,
+            diffused: settings.playerBarDiffusedGradient,
+            action: action
+        )
     }
 }
 
@@ -280,167 +457,234 @@ struct ClassicPlayerIconButton: View {
 
 struct ClassicLikeButton: View {
     let trackID: Int
-    var size: CGFloat = 13
+    var size: CGFloat = 14
 
-    @Environment(AccountStore.self) private var account
+    @Environment(SettingsManager.self) private var settings
 
     var body: some View {
-        let liked = account.isLiked(trackID)
-        ClassicPlayerIconButton(
-            icon: liked ? "heart.fill" : "heart", size: size,
-            isActive: liked
-        ) {
-            Task { await account.toggleLike(trackID: trackID) }
-        }
-        .help(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+        LiquidGlassHeartButton(
+            trackID: trackID,
+            size: size,
+            hitSize: 28,
+            diffused: settings.playerBarDiffusedGradient
+        )
     }
 }
 
-// MARK: - Scrubber
+// MARK: - Plump Scrubber Lane
 
 struct ClassicScrubberLane: View {
+    var diffused: Bool = false
+
     @Environment(PlayerService.self) private var player
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var isHovering = false
+    @AppStorage("playerBar.showRemainingTime") private var showRemainingTime = false
     @State private var isDragging = false
     @State private var dragProgress: Double = 0
 
+    private var currentValue: Double {
+        isDragging ? dragProgress : player.progress
+    }
+
     private var fraction: Double {
         guard player.duration > 0 else { return 0 }
-        let value = isDragging ? dragProgress : player.progress
-        return min(max(value / player.duration, 0), 1)
+        return min(max(currentValue / player.duration, 0), 1)
+    }
+
+    private var trailingTimeText: String {
+        if showRemainingTime {
+            let remaining = max(0, player.duration - currentValue)
+            return "-\(Formatters.duration(remaining))"
+        }
+        return Formatters.duration(player.duration)
     }
 
     var body: some View {
+        let p = LiquidGlassControlPalette(isDark: colorScheme == .dark, diffused: diffused)
         HStack(spacing: 8) {
-            timeLabel(isDragging ? dragProgress : player.progress)
-            track
-            timeLabel(player.duration)
+            Text(Formatters.duration(currentValue))
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(p.base.opacity(p.secondaryOpacity))
+                .shadow(color: p.glyphShadowColor, radius: p.glyphShadowRadius * 0.7, y: 0.5)
+                .frame(width: 34, alignment: .trailing)
+
+            LiquidGlassPlumpSlider(
+                fraction: fraction,
+                enabled: player.duration > 0,
+                showKnob: player.hasCurrentTrack,
+                restingTrackHeight: 4.5,
+                activeTrackHeight: 6.0,
+                restingKnobSize: 9.5,
+                activeKnobSize: 11.5,
+                hitHeight: 15,
+                diffused: diffused,
+                onDragChanged: { pct in
+                    isDragging = true
+                    player.isScrubbing = true
+                    dragProgress = pct * player.duration
+                },
+                onDragEnded: { pct in
+                    defer {
+                        isDragging = false
+                        player.isScrubbing = false
+                    }
+                    let target = pct * player.duration
+                    dragProgress = target
+                    player.seek(to: target)
+                }
+            )
+
+            Button {
+                showRemainingTime.toggle()
+            } label: {
+                Text(trailingTimeText)
+                    .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    .foregroundStyle(p.base.opacity(p.secondaryOpacity))
+                    .shadow(color: p.glyphShadowColor, radius: p.glyphShadowRadius * 0.7, y: 0.5)
+                    .frame(width: 38, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点击切换剩余时间 / 总时长")
         }
         .frame(maxWidth: 460)
-    }
-
-    private func timeLabel(_ value: TimeInterval) -> some View {
-        Text(Formatters.duration(value))
-            .font(.system(size: 10).monospacedDigit())
-            .foregroundStyle(.secondary)
-            .frame(width: 34)
-    }
-
-    private var track: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.18) : .black.opacity(0.15))
-                    .frame(height: 3.5)
-                Capsule()
-                    .fill(ClassicTheme.accent)
-                    .frame(width: max(3.5, width * fraction), height: 3.5)
-                Circle()
-                    .fill(.white)
-                    .frame(width: thumbDiameter, height: thumbDiameter)
-                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
-                    .offset(x: min(max(0, width * fraction - thumbDiameter / 2), max(0, width - thumbDiameter)))
-                    .opacity(isHovering || isDragging ? 1 : 0)
-            }
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard player.duration > 0, width > 0 else { return }
-                        isDragging = true
-                        player.isScrubbing = true
-                        dragProgress = min(max(value.location.x / width, 0), 1) * player.duration
-                    }
-                    .onEnded { _ in
-                        defer {
-                            isDragging = false
-                            player.isScrubbing = false
-                        }
-                        guard isDragging else { return }
-                        player.seek(to: dragProgress)
-                    }
-            )
-        }
-        .frame(height: 14)
-        .onHover { hovering in
-            withAnimation(ClassicAnimation.quick) { isHovering = hovering }
-        }
         .onDisappear {
             if isDragging {
                 isDragging = false
                 player.isScrubbing = false
             }
         }
-        .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isDragging)
-    }
-
-    private var thumbDiameter: CGFloat {
-        isDragging ? 12 : (isHovering ? 10 : 8)
     }
 }
 
-// MARK: - Volume
+// MARK: - Inline Horizontal Plump Volume Bar (Wide Layout)
 
-struct ClassicVolumeControl: View {
+private struct PlayerBarInlineVolumeControl: View {
     @Environment(PlayerService.self) private var player
-    @State private var showPopover = false
+    @Binding var volumeBeforeMute: Float
+    var diffused: Bool = false
+
+    private var muteIcon: String {
+        switch player.volume {
+        case ...0.001: return "speaker.slash.fill"
+        case ..<0.38: return "speaker.wave.1.fill"
+        case ..<0.75: return "speaker.wave.2.fill"
+        default: return "speaker.wave.3.fill"
+        }
+    }
 
     var body: some View {
-        ClassicPlayerIconButton(icon: volumeIcon, size: 13) {
+        HStack(spacing: 6) {
+            LiquidGlassBareGlyphButton(
+                systemName: muteIcon,
+                size: 11.5,
+                weight: .medium,
+                hitSize: 24,
+                diffused: diffused
+            ) {
+                if player.volume > 0.001 {
+                    volumeBeforeMute = player.volume
+                    player.volume = 0
+                } else {
+                    player.volume = max(volumeBeforeMute, 0.25)
+                }
+            }
+            .help(player.volume <= 0.001 ? "取消静音" : "静音")
+
+            LiquidGlassPlumpSlider(
+                fraction: Double(player.volume),
+                enabled: true,
+                showKnob: true,
+                restingTrackHeight: 4.0,
+                activeTrackHeight: 5.5,
+                restingKnobSize: 8.5,
+                activeKnobSize: 10.5,
+                hitHeight: 14,
+                diffused: diffused,
+                onDragChanged: { pct in
+                    player.volume = Float(pct)
+                },
+                onDragEnded: { pct in
+                    player.volume = Float(pct)
+                }
+            )
+            .frame(width: 74)
+        }
+    }
+}
+
+// MARK: - Compact Popover Volume Control (Narrow Layout & Now Playing)
+
+struct ClassicVolumeControl: View {
+    var diffused: Bool = false
+
+    @Environment(PlayerService.self) private var player
+    @State private var showPopover = false
+    @State private var volumeBeforeMute: Float = 0.8
+
+    var body: some View {
+        LiquidGlassBareGlyphButton(
+            systemName: volumeIcon,
+            size: 13,
+            hitSize: 28,
+            isActive: showPopover,
+            showActiveDot: true,
+            diffused: diffused
+        ) {
             showPopover.toggle()
         }
         .popover(isPresented: $showPopover, arrowEdge: .top) {
-            ClassicVolumeSlider()
-                .padding(.vertical, 12)
-                .padding(.horizontal, 10)
+            HStack(spacing: 8) {
+                LiquidGlassBareGlyphButton(
+                    systemName: player.volume <= 0.001 ? "speaker.slash.fill" : "speaker.fill",
+                    size: 11,
+                    hitSize: 22
+                ) {
+                    if player.volume > 0.001 {
+                        volumeBeforeMute = player.volume
+                        player.volume = 0
+                    } else {
+                        player.volume = max(volumeBeforeMute, 0.25)
+                    }
+                }
+                .help(player.volume <= 0.001 ? "取消静音" : "静音")
+
+                LiquidGlassPlumpSlider(
+                    fraction: Double(player.volume),
+                    enabled: true,
+                    showKnob: true,
+                    restingTrackHeight: 4.5,
+                    activeTrackHeight: 6.0,
+                    restingKnobSize: 10.0,
+                    activeKnobSize: 11.5,
+                    hitHeight: 16,
+                    onDragChanged: { player.volume = Float($0) },
+                    onDragEnded: { player.volume = Float($0) }
+                )
+                .frame(width: 112)
+
+                LiquidGlassBareGlyphButton(
+                    systemName: "speaker.wave.3.fill",
+                    size: 11,
+                    hitSize: 22
+                ) {
+                    player.volume = min(1.0, player.volume + 0.15)
+                }
+                .help("增大音量")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
         }
         .help("音量")
     }
 
     private var volumeIcon: String {
         switch player.volume {
-        case 0: return "speaker.slash"
-        case ..<0.4: return "speaker.wave.1"
-        case ..<0.75: return "speaker.wave.2"
-        default: return "speaker.wave.3"
+        case ...0.001: return "speaker.slash.fill"
+        case ..<0.4: return "speaker.wave.1.fill"
+        case ..<0.75: return "speaker.wave.2.fill"
+        default: return "speaker.wave.3.fill"
         }
-    }
-}
-
-struct ClassicVolumeSlider: View {
-    @Environment(PlayerService.self) private var player
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        GeometryReader { geo in
-            let height = geo.size.height
-            ZStack(alignment: .bottom) {
-                Capsule()
-                    .fill(colorScheme == .dark ? Color.white.opacity(0.18) : .black.opacity(0.15))
-                    .frame(width: 4)
-                Capsule()
-                    .fill(ClassicTheme.accent)
-                    .frame(width: 4, height: max(4, height * CGFloat(player.volume)))
-                Circle()
-                    .fill(.white)
-                    .frame(width: 10, height: 10)
-                    .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
-                    .offset(y: -min(max(0, height * CGFloat(player.volume) - 5), max(0, height - 10)))
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard height > 0 else { return }
-                        player.volume = Float(min(max(1 - value.location.y / height, 0), 1))
-                    }
-            )
-        }
-        .frame(width: 22, height: 110)
     }
 }

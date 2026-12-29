@@ -19,6 +19,8 @@ final class MenuBarPanelController: NSObject {
     private var glassEffectView: NSView? // NSGlassEffectView on macOS 26+
     private var globalClickMonitor: Any?
     private var localEventMonitor: Any?
+    private var effectiveAppearanceObservation: NSKeyValueObservation?
+    private let appearanceState = MenuBarAppearanceState()
     private var lastObservedHasTrack = false
     private var observing = false
 
@@ -152,7 +154,6 @@ final class MenuBarPanelController: NSObject {
     }
 
     func syncAppearance() {
-        guard let panel else { return }
         let appearance = SettingsManager.shared.appearance
         let isDark: Bool
         switch appearance {
@@ -164,6 +165,9 @@ final class MenuBarPanelController: NSObject {
             let match = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
             isDark = match == .darkAqua
         }
+        appearanceState.colorScheme = isDark ? .dark : .light
+
+        guard let panel else { return }
         // Keep aqua appearance on the glass panel itself so NSGlassEffectView renders a pure
         // luminous crystal specular rim without darkAqua's 1px dark outer outline.
         panel.appearance = NSAppearance(named: .aqua)
@@ -191,12 +195,7 @@ final class MenuBarPanelController: NSObject {
         if let panel { return panel }
 
         let root = AnyView(
-            MenuBarPlayerView()
-                .environment(PlayerService.shared)
-                .environment(AccountStore.shared)
-                .environment(SettingsManager.shared)
-                .focusEffectDisabled()
-                .preferredColorScheme(SettingsManager.shared.appearance.colorScheme)
+            MenuBarPanelRootView(appearanceState: appearanceState)
         )
 
         let hosting = NSHostingView(rootView: root)
@@ -253,6 +252,12 @@ final class MenuBarPanelController: NSObject {
     private func startObserving() {
         guard !observing else { return }
         observing = true
+        effectiveAppearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.syncAppearance()
+            }
+        }
+        syncAppearance()
         trackStateChanges()
     }
 
@@ -375,4 +380,25 @@ private final class MenuBarGlassPanel: NSPanel {
 
 private final class ClickThroughHostingView: NSHostingView<AnyView> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+// MARK: - Reactive Appearance Bridge for Menu Bar Panel
+
+@MainActor
+@Observable
+private final class MenuBarAppearanceState {
+    var colorScheme: ColorScheme = .light
+}
+
+private struct MenuBarPanelRootView: View {
+    let appearanceState: MenuBarAppearanceState
+
+    var body: some View {
+        MenuBarPlayerView()
+            .environment(PlayerService.shared)
+            .environment(AccountStore.shared)
+            .environment(SettingsManager.shared)
+            .focusEffectDisabled()
+            .environment(\.colorScheme, appearanceState.colorScheme)
+    }
 }

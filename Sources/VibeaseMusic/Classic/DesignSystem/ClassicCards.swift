@@ -28,14 +28,16 @@ struct ClassicCoverCard: View {
             }
             .buttonStyle(.classicInteractiveCard)
 
-            if let onPlay {
-                ClassicPlayOverlayButton(visible: isHovering, action: onPlay)
+            if let onPlay, isHovering {
+                ClassicPlayOverlayButton(action: onPlay)
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
                     .padding(8)
                     .frame(width: size, height: size, alignment: .bottomLeading)
                     .zIndex(1)
             }
         }
-        .onHover { isHovering = $0 }
+        .onSettledHover { isHovering = $0 }
+        .animation(ClassicAnimation.spring, value: isHovering)
     }
 }
 
@@ -63,14 +65,16 @@ struct ClassicNavigationCoverCard: View {
             }
             .buttonStyle(.classicInteractiveCard)
 
-            if let onPlay {
-                ClassicPlayOverlayButton(visible: isHovering, action: onPlay)
+            if let onPlay, isHovering {
+                ClassicPlayOverlayButton(action: onPlay)
+                    .transition(.scale(scale: 0.7).combined(with: .opacity))
                     .padding(8)
                     .frame(width: ClassicTheme.Layout.cardSize, height: ClassicTheme.Layout.cardSize, alignment: .bottomLeading)
                     .zIndex(1)
             }
         }
-        .onHover { isHovering = $0 }
+        .onSettledHover { isHovering = $0 }
+        .animation(ClassicAnimation.spring, value: isHovering)
     }
 }
 

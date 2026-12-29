@@ -44,8 +44,13 @@ actor ImageCache {
     }
 
     /// Lock-free synchronous lookup for already-decoded in-memory images.
-    nonisolated func memoryImage(for url: URL) -> NSImage? {
-        Self.memoryStore.cache.object(forKey: url.absoluteString as NSString)
+    nonisolated func memoryImage(for url: URL, maxPixel: Int? = nil) -> NSImage? {
+        Self.memoryStore.cache.object(forKey: Self.memoryKey(for: url, maxPixel: maxPixel))
+    }
+
+    nonisolated private static func memoryKey(for url: URL, maxPixel: Int?) -> NSString {
+        guard let maxPixel else { return url.absoluteString as NSString }
+        return "\(url.absoluteString)#\(maxPixel)" as NSString
     }
 
     /// Trims the disk tier to `diskLimitBytes`, evicting least recently used files
@@ -74,13 +79,16 @@ actor ImageCache {
         }
     }
 
-    func image(for url: URL) async -> NSImage? {
-        let memKey = url.absoluteString as NSString
+    /// - Parameter maxPixel: Decodes a large original at this pixel size so it maps
+    ///   1:1 onto the display. `nil` keeps the source resolution.
+    func image(for url: URL, maxPixel: Int? = nil) async -> NSImage? {
+        let memKey = Self.memoryKey(for: url, maxPixel: maxPixel)
         if let cached = Self.memoryStore.cache.object(forKey: memKey) {
             return cached
         }
         let key = Self.cacheKey(for: url)
-        if let existing = inflight[key] {
+        let flightKey = memKey as String
+        if let existing = inflight[flightKey] {
             return await existing.task.value
         }
 
@@ -89,7 +97,7 @@ actor ImageCache {
         let task = Task.detached(priority: .userInitiated) { () -> NSImage? in
             let fileURL = diskBase.appendingPathComponent(key)
             if let data = try? Data(contentsOf: fileURL),
-               let image = Self.decodedImage(from: data) {
+               let image = Self.decodedImage(from: data, maxPixel: maxPixel) {
                 // Only touch mtime when older than 6h so scrolling never spams SSD writes.
                 if let attrs = try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]),
                    let mtime = attrs.contentModificationDate,
@@ -102,14 +110,14 @@ actor ImageCache {
             }
             guard let (data, response) = try? await Self.session.data(from: url),
                   (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-                  let image = Self.decodedImage(from: data) else { return nil }
+                  let image = Self.decodedImage(from: data, maxPixel: maxPixel) else { return nil }
             try? data.write(to: fileURL, options: .atomic)
             return image
         }
-        inflight[key] = (startEpoch, task)
+        inflight[flightKey] = (startEpoch, task)
         let result = await task.value
-        if inflight[key]?.task == task {
-            inflight[key] = nil
+        if inflight[flightKey]?.task == task {
+            inflight[flightKey] = nil
         }
         if let result, epoch == startEpoch {
             Self.memoryStore.cache.setObject(
@@ -135,17 +143,24 @@ actor ImageCache {
         }
     }
 
-    nonisolated private static func decodedImage(from data: Data) -> NSImage? {
-        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
-            let options: [CFString: Any] = [
+    nonisolated private static func decodedImage(from data: Data, maxPixel: Int? = nil) -> NSImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return NSImage(data: data) }
+        let cgImage: CGImage?
+        if let maxPixel {
+            cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            ] as [CFString: Any] as CFDictionary)
+        } else {
+            cgImage = CGImageSourceCreateImageAtIndex(source, 0, [
                 kCGImageSourceShouldCacheImmediately: true,
                 kCGImageSourceShouldCache: true,
-            ]
-            if let cgImage = CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary) {
-                return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-            }
+            ] as [CFString: Any] as CFDictionary)
         }
-        return NSImage(data: data)
+        guard let cgImage else { return NSImage(data: data) }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
     nonisolated private static func cacheKey(for url: URL) -> String {

@@ -30,11 +30,11 @@ with tempfile.TemporaryDirectory(prefix='vibease-regressions-') as tmp:
         (temp / (name + '.swift')).write_text(text)
     probes = 'import Foundation\n'
     for filename, name, fields, selector in [
-        ('DailySongsView.swift', 'DailyProbe', 'var tracks: [Track] = []; var errorMessage: String?', 0),
-        ('LibraryPages.swift', 'RecentProbe', 'var records: [PlayRecordItem] = []; var week = false', 0),
-        ('LibraryPages.swift', 'CloudProbe', 'var items: [CloudSongItem] = []; var sizeInfo: String?', 1),
+        ('ClassicDailySongsView.swift', 'DailyProbe', 'var tracks: [Track] = []; var errorMessage: String?', 0),
+        ('ClassicLibraryPages.swift', 'RecentProbe', 'var records: [PlayRecordItem] = []; var week = false', 0),
+        ('ClassicLibraryPages.swift', 'CloudProbe', 'var items: [CloudSongItem] = []; var sizeInfo: String?', 1),
     ]:
-        text = (source / 'Features/Pages' / filename).read_text()
+        text = (source / 'Classic/Features/Pages' / filename).read_text()
         method = text.split('    private func load() async {')[selector + 1]
         depth = 1
         for i, char in enumerate(method):

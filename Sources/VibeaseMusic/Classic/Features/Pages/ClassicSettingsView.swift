@@ -105,14 +105,6 @@ struct ClassicSettingsView: View {
 
     private func appearanceSection(settings: Bindable<SettingsManager>) -> some View {
         GlassSettingsSection("外观") {
-            GlassSettingsRow("主题") {
-                LiquidGlassSegmentedPicker(
-                    selection: settings.uiTheme,
-                    options: UITheme.allCases,
-                    label: \.displayName
-                )
-            }
-            GlassSettingsDivider()
             GlassSettingsRow("深浅色") {
                 LiquidGlassSegmentedPicker(
                     selection: settings.appearance,
@@ -137,6 +129,13 @@ struct ClassicSettingsView: View {
                 note: "在菜单栏液态玻璃面板中叠加随封面变化的弥散光晕"
             ) {
                 LiquidGlassToggle(isOn: settings.menuBarDiffusedGradient)
+            }
+            GlassSettingsDivider()
+            GlassSettingsRow(
+                "底部播放栏弥散渐变",
+                note: "在底部液态玻璃播放栏中叠加随封面变化的柔和弥散光晕"
+            ) {
+                LiquidGlassToggle(isOn: settings.playerBarDiffusedGradient)
             }
         }
     }
@@ -305,6 +304,7 @@ private struct ClassicSettingsWindowConfigurator: NSViewRepresentable {
 
         func apply() {
             guard let window else { return }
+            if window.appearance != nil { window.appearance = nil }
             if window.isOpaque { window.isOpaque = false }
             if window.backgroundColor != .clear { window.backgroundColor = .clear }
             if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }

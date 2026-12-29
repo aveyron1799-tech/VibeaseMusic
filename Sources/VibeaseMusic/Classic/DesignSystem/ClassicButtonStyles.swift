@@ -29,7 +29,7 @@ struct ClassicInteractiveCardStyle: ButtonStyle {
                 )
                 .animation(ClassicAnimation.spring, value: configuration.isPressed)
                 .animation(ClassicAnimation.spring, value: isHovering)
-                .onHover { isHovering = $0 }
+                .onSettledHover { isHovering = $0 }
         }
     }
 }
@@ -58,7 +58,7 @@ struct ClassicInteractiveRowStyle: ButtonStyle {
                 .opacity(configuration.isPressed ? 0.8 : 1.0)
                 .animation(ClassicAnimation.quick, value: configuration.isPressed)
                 .animation(ClassicAnimation.quick, value: isHovering)
-                .onHover { isHovering = $0 }
+                .onSettledHover { isHovering = $0 }
         }
     }
 }

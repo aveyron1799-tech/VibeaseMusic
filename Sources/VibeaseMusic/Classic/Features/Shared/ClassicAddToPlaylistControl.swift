@@ -6,34 +6,16 @@ import SwiftUI
 struct ClassicAddToPlaylistButton: View {
     let track: Track
     var size: CGFloat = 13
-    var isCircular: Bool = false
-    var diameter: CGFloat = 40
 
     @State private var showPopover = false
 
     var body: some View {
-        Group {
-            if isCircular {
-                Button {
-                    showPopover.toggle()
-                } label: {
-                    Image(systemName: "text.badge.plus")
-                        .font(.system(size: size, weight: .medium))
-                        .foregroundStyle(showPopover ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.white.opacity(0.85)))
-                        .frame(width: diameter, height: diameter)
-                        .background(.white.opacity(0.1), in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.classicPressable)
-            } else {
-                ClassicPlayerIconButton(
-                    icon: "text.badge.plus",
-                    size: size,
-                    isActive: showPopover
-                ) {
-                    showPopover.toggle()
-                }
-            }
+        ClassicPlayerIconButton(
+            icon: "text.badge.plus",
+            size: size,
+            isActive: showPopover
+        ) {
+            showPopover.toggle()
         }
         .help("收藏到歌单")
         .accessibilityLabel("收藏到歌单")

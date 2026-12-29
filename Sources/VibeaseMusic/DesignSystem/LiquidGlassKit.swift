@@ -491,3 +491,308 @@ struct ArtworkDiffusedPalette: Equatable, Sendable {
         )
     }
 }
+
+// MARK: - Adaptive Monochrome Liquid Glass Player Controls
+
+/// Strictly achromatic optical palette for Clear Liquid Glass player chrome,
+/// aligning the main window's bottom player bar with the menu bar player's
+/// zero-accent luminous control language across light and dark appearances.
+struct LiquidGlassControlPalette {
+    let isDark: Bool
+    var diffused: Bool = false
+
+    var base: Color { isDark ? .white : .black }
+
+    var primaryOpacity: Double { isDark ? 0.96 : 0.88 }
+    var secondaryOpacity: Double { isDark ? 0.72 : 0.56 }
+    var restingIconOpacity: Double { isDark ? 0.62 : 0.54 }
+    var activeIconOpacity: Double { isDark ? 0.98 : 0.92 }
+    var hoverFillOpacity: Double { isDark ? 0.16 : 0.08 }
+
+    var glyphShadowColor: Color {
+        isDark ? .black.opacity(diffused ? 0.28 : 0.18) : .clear
+    }
+    var glyphShadowRadius: CGFloat { isDark ? (diffused ? 3 : 2) : 0 }
+
+    var trackFill: Color {
+        isDark ? Color.white.opacity(diffused ? 0.24 : 0.18)
+               : Color.black.opacity(diffused ? 0.14 : 0.11)
+    }
+    var trackStroke: Color {
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.07)
+    }
+    var progressFill: Color {
+        isDark ? Color.white.opacity(0.95) : Color.black.opacity(0.84)
+    }
+    var progressGlow: Color {
+        isDark ? Color.white.opacity(0.24) : .clear
+    }
+    var knobFill: Color {
+        isDark ? Color.white : Color.white
+    }
+    var knobBorder: Color {
+        isDark ? Color.white.opacity(0.25) : Color.black.opacity(0.14)
+    }
+    var knobGlow: Color {
+        isDark ? Color.white.opacity(0.38) : .clear
+    }
+    var knobShadow: Color {
+        .black.opacity(isDark ? 0.26 : 0.20)
+    }
+}
+
+/// Bare monochrome SF Symbol button with circular glass hover halo,
+/// `GlassPressStyle` spring compression, and optional 3pt bottom active dot.
+struct LiquidGlassBareGlyphButton: View {
+    let systemName: String
+    var size: CGFloat = 13.5
+    var weight: Font.Weight = .medium
+    var hitSize: CGFloat = 28
+    var isActive: Bool = false
+    var showActiveDot: Bool = false
+    var disabled: Bool = false
+    var prominent: Bool = false
+    var diffused: Bool = false
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var palette: LiquidGlassControlPalette {
+        LiquidGlassControlPalette(isDark: colorScheme == .dark, diffused: diffused)
+    }
+
+    private var glyphOpacity: Double {
+        if disabled { return 0.28 }
+        if isActive { return palette.activeIconOpacity }
+        let base = prominent ? palette.primaryOpacity : palette.restingIconOpacity
+        return isHovering ? min(1.0, base + 0.20) : base
+    }
+
+    var body: some View {
+        let p = palette
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(p.base.opacity(isHovering && !disabled ? p.hoverFillOpacity : 0))
+                    .frame(width: hitSize, height: hitSize)
+
+                Image(systemName: systemName)
+                    .font(.system(size: size, weight: isActive ? .semibold : weight))
+                    .foregroundStyle(p.base.opacity(glyphOpacity))
+                    .shadow(color: p.glyphShadowColor, radius: p.glyphShadowRadius, y: 1)
+                    .contentTransition(.symbolEffect(.replace))
+                    .overlay(alignment: .bottom) {
+                        if showActiveDot && isActive && !disabled {
+                            Circle()
+                                .fill(p.base.opacity(p.activeIconOpacity))
+                                .shadow(color: p.glyphShadowColor, radius: 1.5, y: 0.5)
+                                .frame(width: 3, height: 3)
+                                .offset(y: 6)
+                                .transition(.scale(scale: 0.3).combined(with: .opacity))
+                        }
+                    }
+            }
+            .frame(width: hitSize, height: hitSize)
+            .contentShape(Circle())
+        }
+        .buttonStyle(GlassPressStyle())
+        .disabled(disabled)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering }
+        }
+        .animation(.spring(response: 0.24, dampingFraction: 0.78), value: isActive)
+    }
+}
+
+/// Bare-glyph Play/Pause button matching the menu bar player's focal control:
+/// zero solid filled circle, circular glass halo on hover, and spring press.
+struct LiquidGlassPlayPauseButton: View {
+    let isPlaying: Bool
+    let isBuffering: Bool
+    let enabled: Bool
+    var size: CGFloat = 19.5
+    var hitSize: CGFloat = 34
+    var diffused: Bool = false
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var palette: LiquidGlassControlPalette {
+        LiquidGlassControlPalette(isDark: colorScheme == .dark, diffused: diffused)
+    }
+
+    var body: some View {
+        let p = palette
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(p.base.opacity(isHovering && enabled ? (p.isDark ? 0.18 : 0.09) : 0))
+                    .frame(width: hitSize, height: hitSize)
+
+                if isBuffering && isPlaying {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(p.base.opacity(p.primaryOpacity))
+                        .scaleEffect(0.74)
+                } else {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: size, weight: .semibold))
+                        .foregroundStyle(p.base.opacity(enabled ? p.activeIconOpacity : 0.30))
+                        .shadow(color: p.glyphShadowColor, radius: p.glyphShadowRadius + 0.5, y: 1)
+                        .offset(x: isPlaying ? 0 : 1.5)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            .frame(width: hitSize, height: hitSize)
+            .contentShape(Circle())
+        }
+        .buttonStyle(GlassPressStyle())
+        .disabled(!enabled)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering }
+        }
+    }
+}
+
+/// Achromatic heart button with circular glass hover halo and `.symbolEffect(.bounce)`.
+struct LiquidGlassHeartButton: View {
+    let trackID: Int
+    var size: CGFloat = 14
+    var hitSize: CGFloat = 28
+    var diffused: Bool = false
+
+    @Environment(AccountStore.self) private var account
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var palette: LiquidGlassControlPalette {
+        LiquidGlassControlPalette(isDark: colorScheme == .dark, diffused: diffused)
+    }
+
+    var body: some View {
+        let p = palette
+        let liked = account.isLiked(trackID)
+        Button {
+            Task { await account.toggleLike(trackID: trackID) }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(p.base.opacity(isHovering ? p.hoverFillOpacity : 0))
+                    .frame(width: hitSize, height: hitSize)
+
+                Image(systemName: liked ? "heart.fill" : "heart")
+                    .font(.system(size: size, weight: .medium))
+                    .foregroundStyle(
+                        p.base.opacity(
+                            liked ? p.activeIconOpacity
+                                  : (isHovering ? p.primaryOpacity : p.restingIconOpacity)
+                        )
+                    )
+                    .shadow(color: p.glyphShadowColor, radius: p.glyphShadowRadius, y: 1)
+                    .symbolEffect(.bounce, value: liked)
+            }
+            .frame(width: hitSize, height: hitSize)
+            .contentShape(Circle())
+        }
+        .buttonStyle(GlassPressStyle())
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering }
+        }
+        .help(liked ? String(localized: "取消喜欢") : String(localized: "喜欢"))
+    }
+}
+
+/// Plump horizontal Liquid Glass slider matching the menu bar scrubber & volume bar:
+/// inset grooved track + achromatic luminous fill + persistent rounded white knob.
+struct LiquidGlassPlumpSlider: View {
+    let fraction: Double
+    var enabled: Bool = true
+    var showKnob: Bool = true
+    var restingTrackHeight: CGFloat = 4.5
+    var activeTrackHeight: CGFloat = 6.0
+    var restingKnobSize: CGFloat = 9.5
+    var activeKnobSize: CGFloat = 11.5
+    var hitHeight: CGFloat = 15
+    var diffused: Bool = false
+    let onDragChanged: (Double) -> Void
+    let onDragEnded: (Double) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+    @State private var isDragging = false
+
+    private var palette: LiquidGlassControlPalette {
+        LiquidGlassControlPalette(isDark: colorScheme == .dark, diffused: diffused)
+    }
+
+    var body: some View {
+        let p = palette
+        let clamped = min(max(fraction, 0), 1)
+        let active = (isHovering || isDragging) && enabled
+        let trackHeight = active ? activeTrackHeight : restingTrackHeight
+        let knobSize = active ? activeKnobSize : restingKnobSize
+
+        GeometryReader { geo in
+            let width = geo.size.width
+            let fillWidth = max(0, width * CGFloat(clamped))
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(p.trackFill)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(p.trackStroke, lineWidth: 0.5)
+                    )
+                    .frame(height: trackHeight)
+
+                Capsule()
+                    .fill(p.progressFill)
+                    .shadow(color: p.progressGlow, radius: 2.5, y: 0)
+                    .frame(width: fillWidth, height: trackHeight)
+
+                if showKnob {
+                    Circle()
+                        .fill(p.knobFill)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(p.knobBorder, lineWidth: 0.5)
+                        )
+                        .shadow(color: p.knobGlow, radius: active ? 4.5 : 2.5, y: 0)
+                        .shadow(color: p.knobShadow, radius: active ? 3 : 2, y: 1)
+                        .frame(width: knobSize, height: knobSize)
+                        .offset(
+                            x: min(
+                                max(0, fillWidth - knobSize / 2),
+                                max(0, width - knobSize)
+                            )
+                        )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { isHovering = $0 }
+            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: active)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard enabled, width > 0 else { return }
+                        isDragging = true
+                        let pct = min(max(Double(value.location.x / width), 0), 1)
+                        onDragChanged(pct)
+                    }
+                    .onEnded { value in
+                        defer { isDragging = false }
+                        guard enabled, width > 0 else { return }
+                        let pct = min(max(Double(value.location.x / width), 0), 1)
+                        onDragEnded(pct)
+                    }
+            )
+        }
+        .frame(height: hitHeight)
+        .onDisappear {
+            isDragging = false
+        }
+    }
+}

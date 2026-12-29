@@ -26,6 +26,7 @@ struct ClassicMainWindow: View {
     @State private var isFullScreen = false
     @State private var measuredNavOriginX: CGFloat = 92
     @State private var suppressTopFade = false
+    @State private var pageCoversToolbar = false
 
     private let sidebarOuterMargin: CGFloat = 10
     private let minSidebarWidth: CGFloat = 200
@@ -75,8 +76,7 @@ struct ClassicMainWindow: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            // Explicit canvas fill prevents stale Washi windowBackgroundColor from
-            // bleeding through during live theme switches.
+            // Explicit canvas fill for the main window background.
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
 
@@ -101,7 +101,7 @@ struct ClassicMainWindow: View {
             // 2. Subtle top fade over scrolling detail content (non-interactive;
             // interactive header controls live in the window toolbar so AppKit
             // never intercepts clicks for titlebar dragging).
-            if !player.showNowPlaying && selection != .fm && !suppressTopFade {
+            if selection != .fm && !suppressTopFade {
                 LinearGradient(
                     stops: [
                         .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.94), location: 0.0),
@@ -127,7 +127,6 @@ struct ClassicMainWindow: View {
             floatingSidebarContainer
                 .ignoresSafeArea(.container, edges: .top)
                 .offset(x: isSidebarVisible ? 0 : -(effectiveSidebarWidth + sidebarOuterMargin + 2))
-                .opacity(player.showNowPlaying ? 0 : 1)
                 .allowsHitTesting(showSidebar)
                 .accessibilityHidden(!showSidebar)
                 .animation(.spring(response: 0.26, dampingFraction: 0.90), value: isSidebarVisible)
@@ -164,7 +163,15 @@ struct ClassicMainWindow: View {
             }
         }
         .toolbar(removing: .title)
-        .toolbar(player.showNowPlaying ? .hidden : .automatic, for: .windowToolbar)
+        .toolbar(player.showNowPlaying && pageCoversToolbar ? .hidden : .automatic, for: .windowToolbar)
+        .task(id: player.showNowPlaying) {
+            pageCoversToolbar = false
+            guard player.showNowPlaying else { return }
+            // The toolbar floats above the page, so it steps aside just as the
+            // page's leading edge reaches it.
+            try? await Task.sleep(for: .milliseconds(150))
+            if !Task.isCancelled { pageCoversToolbar = true }
+        }
         .toolbarBackground(.hidden, for: .windowToolbar)
         .background(WindowAccessor(
             onTitleChange: { newTitle in
@@ -263,7 +270,7 @@ struct ClassicMainWindow: View {
             ClassicLoginSheet()
         }
         .overlay {
-            if player.showNowPlaying {
+            RisingPage(isPresented: player.showNowPlaying, cornerRadius: isFullScreen ? 0 : 16) {
                 ClassicNowPlayingView(isFullScreen: isFullScreen) { destination in
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
@@ -272,9 +279,15 @@ struct ClassicMainWindow: View {
                         path.append(destination)
                     }
                 }
-                .ignoresSafeArea()
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .environment(player)
+                .environment(account)
+                .environment(settings)
+                .environment(toasts)
+                .environment(\.openLogin, OpenLoginAction(id: loginActionID) { showLogin = true })
+                .tint(ClassicTheme.accent)
+                .focusEffectDisabled()
             }
+            .ignoresSafeArea()
         }
         .overlay(alignment: .top) {
             if let toast = toasts.current {
@@ -284,14 +297,12 @@ struct ClassicMainWindow: View {
             }
         }
         .environment(\.openLogin, OpenLoginAction(id: loginActionID) { showLogin = true })
-        .animation(ClassicAnimation.smooth, value: player.showNowPlaying)
         .animation(.spring(duration: 0.3), value: toasts.current)
     }
 
     // MARK: - Floating Sidebar & Edge Resize Handle
 
     private var floatingSidebarContainer: some View {
-        let showShadow = isSidebarVisible && !player.showNowPlaying
         let isDark = colorScheme == .dark
         return ZStack(alignment: .trailing) {
             ClassicSidebarView(
@@ -306,7 +317,7 @@ struct ClassicMainWindow: View {
             .background {
                 GlassPanelShadow(
                     cornerRadius: ClassicSidebarView.cornerRadius,
-                    isVisible: showShadow,
+                    isVisible: isSidebarVisible,
                     isDark: isDark,
                     radius: isDark ? 20 : 18,
                     yOffset: 7

@@ -5,12 +5,19 @@ import SwiftUI
 
 struct ClassicLyricsPanel: View {
     @Environment(PlayerService.self) private var player
-    @Environment(SettingsManager.self) private var settings
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var activeIndex: Int?
-    @State private var isUserScrolling = false
-    @State private var resumeTask: Task<Void, Never>?
+    private static let lyricsStyle = LyricsStyle(
+        fontSize: 16,
+        translationSize: 12.5,
+        lineSpacing: 16,
+        textColor: .labelColor,
+        upcomingOpacity: 0.64,
+        distantOpacity: 0.50,
+        anchor: 0.40,
+        horizontalInset: 20,
+        edgeFade: 0.07
+    )
 
     var body: some View {
         let isDark = colorScheme == .dark
@@ -25,10 +32,13 @@ struct ClassicLyricsPanel: View {
         .frame(width: 320)
         .frame(maxHeight: .infinity)
         .background {
-            ClearLiquidGlassBacking(
-                cornerRadius: radius,
-                tint: isDark ? Color(white: 0.08).opacity(0.54) : Color.white.opacity(0.60)
-            )
+            ZStack {
+                ClearLiquidGlassBacking(
+                    cornerRadius: radius,
+                    tint: isDark ? Color(white: 0.08).opacity(0.40) : Color.white.opacity(0.36)
+                )
+                shape.fill(isDark ? Color(white: 0.07).opacity(0.78) : Color.white.opacity(0.84))
+            }
         }
         .clipShape(shape)
         .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
@@ -66,50 +76,7 @@ struct ClassicLyricsPanel: View {
     @ViewBuilder
     private var content: some View {
         if let lyrics = player.lyrics, !lyrics.isEmpty {
-            ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        Color.clear.frame(height: 120)
-                        ForEach(lyrics.lines) { line in
-                            lyricLine(line, isActive: line.id == activeIndex)
-                                .id(line.id)
-                        }
-                        Color.clear.frame(height: 160)
-                    }
-                    .padding(.horizontal, 20)
-                }
-                .onAppear {
-                    activeIndex = player.activeLyricIndex
-                    if let activeIndex { proxy.scrollTo(activeIndex, anchor: .center) }
-                }
-                .onChange(of: player.activeLyricIndex) {
-                    let index = player.activeLyricIndex
-                    guard index != activeIndex else { return }
-                    activeIndex = index
-                    guard !isUserScrolling, let index else { return }
-                    withAnimation(.spring(response: 0.7, dampingFraction: 0.85)) {
-                        proxy.scrollTo(index, anchor: .center)
-                    }
-                }
-                .onChange(of: player.currentTrack?.id) {
-                    activeIndex = nil
-                    proxy.scrollTo(0, anchor: .top)
-                }
-                .onScrollPhaseChange { _, phase in
-                    // Wheel and trackpad scrolling don't produce drag gestures on macOS.
-                    if phase == .interacting || phase == .decelerating {
-                        isUserScrolling = true
-                        resumeTask?.cancel()
-                    } else if phase == .idle, isUserScrolling {
-                        resumeTask?.cancel()
-                        resumeTask = Task {
-                            try? await Task.sleep(for: .seconds(3))
-                            guard !Task.isCancelled else { return }
-                            isUserScrolling = false
-                        }
-                    }
-                }
-            }
+            SyncedLyricsView(style: Self.lyricsStyle)
         } else if player.lyrics?.isInstrumental == true {
             ClassicEmptyStateView(icon: "music.quarternote.3", title: "纯音乐", subtitle: "请欣赏")
         } else if player.lyrics == nil, player.hasCurrentTrack {
@@ -126,29 +93,6 @@ struct ClassicLyricsPanel: View {
         } else {
             ClassicEmptyStateView(icon: "quote.bubble", title: "暂无歌词")
         }
-    }
-
-    private func lyricLine(_ line: LyricLine, isActive: Bool) -> some View {
-        Button {
-            player.seek(to: line.time)
-        } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(line.text.isEmpty ? "♪" : line.text)
-                    .font(.system(size: isActive ? 16 : 14, weight: isActive ? .bold : .medium))
-                    .foregroundStyle(isActive ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                if settings.showLyricsTranslation, let translation = line.translation {
-                    Text(translation)
-                        .font(.system(size: isActive ? 13 : 12))
-                        .foregroundStyle(isActive ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
-                }
-            }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .opacity(isActive ? 1 : 0.75)
-        }
-        .buttonStyle(.plain)
-        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: isActive)
     }
 }
 

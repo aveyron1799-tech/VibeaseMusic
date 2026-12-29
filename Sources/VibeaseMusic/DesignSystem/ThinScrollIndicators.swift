@@ -13,6 +13,8 @@ private final class ThinOverlayScroller: NSScroller {
     private var scrollObserver: NSObjectProtocol?
     private var hideWork: DispatchWorkItem?
     private var lastOrigin: NSPoint = .zero
+    private var lastScroll: CFTimeInterval = 0
+    private static let hideDelay: CFTimeInterval = 0.8
 
     deinit {
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
@@ -31,20 +33,33 @@ private final class ThinOverlayScroller: NSScroller {
             let origin = clipView.bounds.origin
             guard origin != self.lastOrigin else { return }
             self.lastOrigin = origin
+            MainActor.assumeIsolated { ScrollActivity.tick() }
             self.showWhileScrolling()
         }
     }
 
     private func showWhileScrolling() {
+        lastScroll = CACurrentMediaTime()
+        guard !isScrolling else { return }
         isScrolling = true
         needsDisplay = true
-        hideWork?.cancel()
+        scheduleHide(after: Self.hideDelay)
+    }
+
+    /// One pending check that re-arms itself, rather than a new timer per scroll tick.
+    private func scheduleHide(after delay: CFTimeInterval) {
         let work = DispatchWorkItem { [weak self] in
-            self?.isScrolling = false
-            self?.needsDisplay = true
+            guard let self else { return }
+            let remaining = Self.hideDelay - (CACurrentMediaTime() - self.lastScroll)
+            if remaining > 0.02 {
+                self.scheduleHide(after: remaining)
+            } else {
+                self.isScrolling = false
+                self.needsDisplay = true
+            }
         }
         hideWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     override func updateTrackingAreas() {

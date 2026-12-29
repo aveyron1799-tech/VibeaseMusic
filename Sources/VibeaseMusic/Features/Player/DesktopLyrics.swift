@@ -1,16 +1,24 @@
 import AppKit
+import CoreGraphics
 import SwiftUI
 
-/// LyricsX-style desktop lyrics: a borderless, transparent, screen-sized
-/// window that never becomes key. Only the lyric box is hit-testable
+/// LyricsX-style desktop lyrics: a borderless, transparent window that never
+/// becomes key. Only the lyric box is hit-testable
 /// (transparent regions pass clicks through); position is stored as two
-/// 0…1 factors so display changes and multi-monitor setups just work.
+/// 0…1 factors plus the display it belongs to, so display changes and
+/// multi-monitor setups keep the lyrics where the user put them.
 @MainActor
 final class DesktopLyricsController {
     static let shared = DesktopLyricsController()
 
+    private static let displayDefaultsKey = "desktopLyrics.displayKey"
+    private static let xDefaultsKey = "desktopLyrics.xFactor"
+    private static let yDefaultsKey = "desktopLyrics.yFactor"
+    private static let panelSize = CGSize(width: 920, height: 160)
+
     private var window: NSWindow?
     private var observers: [NSObjectProtocol] = []
+    private var dragGrabOffset: CGPoint?
 
     private init() {}
 
@@ -19,7 +27,8 @@ final class DesktopLyricsController {
     func show() {
         if window == nil {
             let window = KeylessWindow(
-                contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true
+                contentRect: NSRect(origin: .zero, size: Self.panelSize),
+                styleMask: .borderless, backing: .buffered, defer: true
             )
             window.backgroundColor = .clear
             window.isOpaque = false
@@ -30,6 +39,8 @@ final class DesktopLyricsController {
             window.isReleasedWhenClosed = false
 
             let host = NSHostingView(rootView: DesktopLyricsSurface())
+            host.frame = NSRect(origin: .zero, size: Self.panelSize)
+            host.autoresizingMask = [.width, .height]
             host.layer?.backgroundColor = .clear
             window.contentView = host
             self.window = window
@@ -53,6 +64,7 @@ final class DesktopLyricsController {
     }
 
     func hide() {
+        dragGrabOffset = nil
         window?.orderOut(nil)
     }
 
@@ -60,11 +72,137 @@ final class DesktopLyricsController {
         enabled ? show() : hide()
     }
 
-    private func updateFrame() {
-        guard let window else { return }
-        let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first
+    func beginDrag() {
+        guard dragGrabOffset == nil, let window else { return }
+        let mouse = NSEvent.mouseLocation
+        dragGrabOffset = CGPoint(
+            x: window.frame.midX - mouse.x,
+            y: window.frame.midY - mouse.y
+        )
+    }
+
+    func updateDrag() {
+        guard let window, let grabOffset = dragGrabOffset else { return }
+        let mouse = NSEvent.mouseLocation
+        let center = CGPoint(x: mouse.x + grabOffset.x, y: mouse.y + grabOffset.y)
+        let origin = CGPoint(
+            x: center.x - window.frame.width / 2,
+            y: center.y - window.frame.height / 2
+        )
+        if window.frame.origin != origin {
+            window.setFrameOrigin(origin)
+        }
+    }
+
+    func finishDrag() {
+        guard let window else {
+            dragGrabOffset = nil
+            return
+        }
+        dragGrabOffset = nil
+
+        let center = CGPoint(x: window.frame.midX, y: window.frame.midY)
+        let screens = NSScreen.screens
+        let screen = screens.first(where: { $0.frame.contains(center) })
+            ?? screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+            ?? targetScreen()
+            ?? screens.first
         guard let screen else { return }
-        window.setFrame(screen.visibleFrame, display: true)
+
+        let visible = screen.visibleFrame
+        var x = Double((center.x - visible.minX) / visible.width)
+        var y = Double((visible.maxY - center.y) / visible.height)
+        // magnetic snap to the screen center lines
+        if abs(x - 0.5) * visible.width < 8 { x = 0.5 }
+        if abs(y - 0.5) * visible.height < 8 { y = 0.5 }
+        x = min(max(x, 0.02), 0.98)
+        y = min(max(y, 0.02), 0.98)
+
+        let snappedCenter = CGPoint(
+            x: visible.minX + CGFloat(x) * visible.width,
+            y: visible.maxY - CGFloat(y) * visible.height
+        )
+        window.setFrameOrigin(CGPoint(
+            x: snappedCenter.x - window.frame.width / 2,
+            y: snappedCenter.y - window.frame.height / 2
+        ))
+
+        let defaults = UserDefaults.standard
+        defaults.set(x, forKey: Self.xDefaultsKey)
+        defaults.set(y, forKey: Self.yDefaultsKey)
+        let key = screen.desktopLyricsDisplayKey
+        if defaults.string(forKey: Self.displayDefaultsKey) != key {
+            defaults.set(key, forKey: Self.displayDefaultsKey)
+        }
+    }
+
+    private func updateFrame() {
+        guard let window, let screen = targetScreen() else { return }
+        let visible = screen.visibleFrame
+        let defaults = UserDefaults.standard
+        let x = min(max(
+            defaults.object(forKey: Self.xDefaultsKey) != nil
+                ? defaults.double(forKey: Self.xDefaultsKey)
+                : 0.5,
+            0.02
+        ), 0.98)
+        let y = min(max(
+            defaults.object(forKey: Self.yDefaultsKey) != nil
+                ? defaults.double(forKey: Self.yDefaultsKey)
+                : 0.9,
+            0.02
+        ), 0.98)
+        let center = CGPoint(
+            x: visible.minX + CGFloat(x) * visible.width,
+            y: visible.maxY - CGFloat(y) * visible.height
+        )
+        let origin = CGPoint(
+            x: center.x - window.frame.width / 2,
+            y: center.y - window.frame.height / 2
+        )
+        if window.frame.origin != origin {
+            window.setFrameOrigin(origin)
+        }
+    }
+
+    /// Always resolve by the persisted display identity. Recomputing from
+    /// `window.screen` / `NSScreen.main` on Space switches picks whichever
+    /// display is active or focused at that moment and makes the lyrics hop.
+    private func targetScreen() -> NSScreen? {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return nil }
+        let defaults = UserDefaults.standard
+        if let savedKey = defaults.string(forKey: Self.displayDefaultsKey),
+           let saved = screens.first(where: { $0.desktopLyricsDisplayKey == savedKey }) {
+            return saved
+        }
+        let screen = preferredScreen(from: screens)
+        if let screen {
+            defaults.set(screen.desktopLyricsDisplayKey, forKey: Self.displayDefaultsKey)
+        }
+        return screen
+    }
+
+    private func preferredScreen(from screens: [NSScreen]) -> NSScreen? {
+        if let mainWindow = WindowManager.shared.mainWindow,
+           mainWindow.isVisible,
+           let windowScreen = mainWindow.screen,
+           let match = screens.first(where: {
+               $0.desktopLyricsDisplayKey == windowScreen.desktopLyricsDisplayKey
+           }) {
+            return match
+        }
+        return screens.first
+    }
+}
+
+private extension NSScreen {
+    var desktopLyricsDisplayKey: String {
+        let displayID = (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+        if let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() {
+            return CFUUIDCreateString(nil, uuid) as String
+        }
+        return "display-\(displayID)"
     }
 }
 
@@ -72,47 +210,35 @@ final class DesktopLyricsController {
 private final class KeylessWindow: NSWindow {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 }
 
 // MARK: - Content
 
-/// Screen-sized transparent surface positioning the lyric box by two 0…1
-/// factors (x from left, y from top), draggable with an 8pt center snap.
+/// Transparent window surface that hosts the lyric box. The window itself
+/// follows the pointer during a drag so it can cross display seams unclipped.
 private struct DesktopLyricsSurface: View {
     @State private var player = PlayerService.shared
     @State private var settings = SettingsManager.shared
 
-    @AppStorage("desktopLyrics.xFactor") private var xFactor = 0.5
-    @AppStorage("desktopLyrics.yFactor") private var yFactor = 0.9
-    @State private var dragOffset: CGSize = .zero
-
     var body: some View {
-        GeometryReader { geo in
-            let base = CGPoint(x: geo.size.width * xFactor, y: geo.size.height * yFactor)
-            let maxWidth = max(320, min(geo.size.width - 80, 920))
-            DesktopLyricsBox(maxWidth: maxWidth)
-                .position(x: base.x + dragOffset.width, y: base.y + dragOffset.height)
-                .gesture(
-                    // Global coordinate space: measuring the drag in the box's
-                    // own (moving) space feedback-loops and flings it off screen.
-                    DragGesture(coordinateSpace: .global)
-                        .onChanged { value in
-                            dragOffset = value.translation
-                        }
-                        .onEnded { value in
-                            var x = (base.x + value.translation.width) / geo.size.width
-                            var y = (base.y + value.translation.height) / geo.size.height
-                            // magnetic snap to the screen center lines
-                            if abs(x - 0.5) * geo.size.width < 8 { x = 0.5 }
-                            if abs(y - 0.5) * geo.size.height < 8 { y = 0.5 }
-                            xFactor = min(max(x, 0.02), 0.98)
-                            yFactor = min(max(y, 0.02), 0.98)
-                            dragOffset = .zero
-                        }
-                )
-        }
-        .environment(player)
-        .environment(settings)
+        DesktopLyricsBox(maxWidth: 920)
+            .gesture(
+                DragGesture(coordinateSpace: .global)
+                    .onChanged { _ in
+                        DesktopLyricsController.shared.beginDrag()
+                        DesktopLyricsController.shared.updateDrag()
+                    }
+                    .onEnded { _ in
+                        DesktopLyricsController.shared.finishDrag()
+                    }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(player)
+            .environment(settings)
     }
 }
 
@@ -121,11 +247,6 @@ private struct DesktopLyricsBox: View {
 
     @Environment(PlayerService.self) private var player
     @Environment(SettingsManager.self) private var settings
-
-    // Fixed tones: the box floats over arbitrary desktops, so it must not
-    // follow the app's light/dark paper.
-    private static let paperWhite = Color(red: 0.99, green: 0.97, blue: 0.93)
-    private static let sumi = Color(red: 0.08, green: 0.075, blue: 0.065)
 
     private var currentLine: LyricLine? {
         guard settings.showDesktopLyrics,
@@ -137,17 +258,14 @@ private struct DesktopLyricsBox: View {
     }
 
     var body: some View {
-        Group {
+        ZStack {
             if let line = currentLine, !line.text.isEmpty {
-                // The box itself stays put; only the text crossfades and the
-                // capsule width eases to the new line's size.
-                if settings.uiTheme == .washi {
-                    washiBox(line)
-                        .transition(.opacity)
-                } else {
-                    classicBox(line)
-                        .transition(.opacity)
-                }
+                // Crossfade the whole line as one unit. Animating only the
+                // capsule size lets the new, wider text paint before the
+                // background catches up, spilling text outside the box.
+                lyricBox(line)
+                    .id(line.id)
+                    .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.3), value: currentLine?.id)
@@ -156,56 +274,17 @@ private struct DesktopLyricsBox: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func washiBox(_ line: LyricLine) -> some View {
-        VStack(spacing: 5) {
-            Text(line.text)
-                .font(.serif(27, .bold))
-                .tracking(1)
-                .foregroundStyle(Self.paperWhite)
-                .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
-                .contentTransition(.opacity)
-            if settings.showLyricsTranslation, let translation = line.translation {
-                Text(translation)
-                    .font(.serif(16, .semibold))
-                    .foregroundStyle(Self.paperWhite.opacity(0.8))
-                    .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
-                    .contentTransition(.opacity)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .lineLimit(2)
-        .padding(.horizontal, 28)
-        .padding(.vertical, 11)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-                .fill(Self.sumi.opacity(0.5))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-                        .strokeBorder(Self.paperWhite.opacity(0.12), lineWidth: 0.75)
-                )
-        )
-        .overlay(alignment: .topLeading) {
-            Circle()
-                .fill(Theme.accent)
-                .frame(width: 4, height: 4)
-                .padding(9)
-                .accessibilityHidden(true)
-        }
-    }
-
-    private func classicBox(_ line: LyricLine) -> some View {
+    private func lyricBox(_ line: LyricLine) -> some View {
         VStack(spacing: 5) {
             Text(line.text)
                 .font(.system(size: 26, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
-                .contentTransition(.opacity)
             if settings.showLyricsTranslation, let translation = line.translation {
                 Text(translation)
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white.opacity(0.78))
                     .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
-                    .contentTransition(.opacity)
             }
         }
         .multilineTextAlignment(.center)

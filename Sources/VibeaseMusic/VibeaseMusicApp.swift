@@ -11,32 +11,19 @@ struct VibeaseMusicApp: App {
 
     var body: some Scene {
         Window("VibeaseMusic", id: "main") {
-            Group {
-                switch settings.uiTheme {
-                case .washi: MainWindow()
-                case .classic: ClassicMainWindow()
-                }
-            }
+            ClassicMainWindow()
                 .environment(player)
                 .environment(account)
                 .environment(settings)
                 .environment(toasts)
-                .tint(themeAccent)
+                .tint(ClassicTheme.accent)
                 // No system focus ring on buttons; hover and press states carry the feedback.
                 .focusEffectDisabled()
-                .preferredColorScheme(settings.appearance.colorScheme)
-                .onChange(of: settings.uiTheme) { _, newTheme in
-                    if let window = WindowManager.shared.mainWindow {
-                        window.backgroundColor = newTheme == .washi
-                            ? Theme.windowBackground
-                            : .windowBackgroundColor
-                    }
-                }
-                .frame(minWidth: Theme.Layout.minWindowWidth,
-                       minHeight: Theme.Layout.minWindowHeight)
+                .frame(minWidth: ClassicTheme.Layout.minWindowWidth,
+                       minHeight: ClassicTheme.Layout.minWindowHeight)
         }
-        .defaultSize(width: Theme.Layout.defaultWindowWidth,
-                     height: Theme.Layout.defaultWindowHeight)
+        .defaultSize(width: ClassicTheme.Layout.defaultWindowWidth,
+                     height: ClassicTheme.Layout.defaultWindowHeight)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -87,27 +74,23 @@ struct VibeaseMusicApp: App {
                     player.activePanel = player.activePanel == .queue ? nil : .queue
                 }
                 .keyboardShortcut("u", modifiers: .command)
+
+                Divider()
+
+                Button("全屏沉浸播放") { ImmersiveStageController.shared.toggle() }
+                    .keyboardShortcut("f", modifiers: [.command, .shift])
+                    .disabled(!player.hasCurrentTrack)
             }
         }
 
         Settings {
-            Group {
-                switch settings.uiTheme {
-                case .washi: SettingsView()
-                case .classic: ClassicSettingsView()
-                }
-            }
+            ClassicSettingsView()
                 .environment(account)
                 .environment(settings)
-                .tint(settings.uiTheme == .washi ? Theme.accent : .primary)
+                .tint(.primary)
                 // No system focus ring on buttons; hover and press states carry the feedback.
                 .focusEffectDisabled()
-                .preferredColorScheme(settings.appearance.colorScheme)
         }
-    }
-
-    private var themeAccent: Color {
-        settings.uiTheme == .washi ? Theme.accent : ClassicTheme.accent
     }
 }
 
@@ -116,6 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var spaceIsDown = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        SettingsManager.shared.applyAppearance()
         // Refresh the running Dock tile from this bundle, bypassing stale icon caches.
         if let iconName = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
            let iconURL = Bundle.main.url(forResource: iconName, withExtension: "icns"),
@@ -155,7 +139,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return nil
                 }
             }
-            // Esc: close the immersive now-playing page
+            // Esc leaves the full-screen stage first, then the now-playing page.
+            if event.type == .keyDown, event.keyCode == 53, noModifiers,
+               MainActor.assumeIsolated({ ImmersiveStageController.shared.isPresented }) {
+                Task { @MainActor in ImmersiveStageController.shared.dismiss() }
+                return nil
+            }
             if event.type == .keyDown, event.keyCode == 53, noModifiers,
                MainActor.assumeIsolated({ PlayerService.shared.showNowPlaying }) {
                 Task { @MainActor in
@@ -177,6 +166,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if MainActor.assumeIsolated({ ImmersiveStageController.shared.isPresented }) {
+            MainActor.assumeIsolated { ImmersiveStageController.shared.bringForward() }
+            return false
+        }
         if !flag {
             WindowManager.showMainWindow()
         }
