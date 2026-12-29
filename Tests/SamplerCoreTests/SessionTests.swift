@@ -1,4 +1,5 @@
 import Foundation
+import SamplerDSP
 import Testing
 @testable import SamplerCore
 
@@ -146,5 +147,32 @@ struct SessionTests {
                 #expect(abs(parameter.normalized(in: session) - first) < 1e-6, "\(parameter) \(value)")
             }
         }
+    }
+
+    @Test func reopeningRestoresDeckBufferAfterDeactivate() {
+        let buffer = SampleBuffer(frameCount: 4800, sampleRate: 48_000, channelCount: 1) { left, _ in
+            for i in 0..<4800 { left[i] = 0.5 }
+        }
+        let session = makeSession()
+        session.deck.setAudio(buffer, waveform: WaveformPyramid.empty)
+        session.deck.phase = .ready
+        session.engine.setDeckBuffer(buffer)
+        session.deactivate()
+
+        // Closing the sampler window calls deactivate() -> engine.stop(), which detaches the deck buffer.
+        // Reopening runs activate() -> pushWholeProject(), which must re-attach deck.buffer.
+        session.pushWholeProject()
+        session.playDeck(0..<4800)
+
+        var left = [Float](repeating: 0, count: 512)
+        var right = [Float](repeating: 0, count: 512)
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                sd_render(session.engine.kernel, l.baseAddress, r.baseAddress, 512)
+            }
+        }
+        let peak = left.map(abs).max() ?? 0
+        #expect(peak > 0.25)
+        #expect(session.engine.status().deckFrame >= 0)
     }
 }

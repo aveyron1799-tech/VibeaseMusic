@@ -172,9 +172,57 @@ final class ShelfNSScrollView: NSScrollView {
 
 final class ShelfHostingView: NSHostingView<AnyView> {
     var onIntrinsicSizeChange: (() -> Void)?
+    private var pointerInside = false
 
     override func invalidateIntrinsicContentSize() {
         super.invalidateIntrinsicContentSize()
         onIntrinsicSizeChange?()
+    }
+
+    /// AppKit delivers `NSTrackingArea` events to embedded hosting views even
+    /// when a sibling overlay (such as the lyrics or queue panel) sits on top.
+    /// Gate pointer events against both window hit-testing and overlay panels
+    /// so covered shelf cards never pop up their hover controls.
+    private func isOccluded(at windowPoint: NSPoint) -> Bool {
+        if OverlayPointerGuard.isOccludingPointer(in: window) {
+            return true
+        }
+        guard let root = window?.contentView else { return false }
+        let pointInRoot = root.convert(windowPoint, from: nil)
+        guard let hit = root.hitTest(pointInRoot) else { return false }
+        return hit !== self && !hit.isDescendant(of: self)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if isOccluded(at: event.locationInWindow) {
+            if pointerInside {
+                pointerInside = false
+                super.mouseExited(with: event)
+            }
+            return
+        }
+        pointerInside = true
+        super.mouseEntered(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        if isOccluded(at: event.locationInWindow) {
+            if pointerInside {
+                pointerInside = false
+                super.mouseExited(with: event)
+            }
+            return
+        }
+        if !pointerInside {
+            pointerInside = true
+            super.mouseEntered(with: event)
+        }
+        super.mouseMoved(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard pointerInside else { return }
+        pointerInside = false
+        super.mouseExited(with: event)
     }
 }

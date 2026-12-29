@@ -293,6 +293,7 @@ struct LyricContributor: Decodable {
 
 struct SongURLData: Decodable, Hashable {
     let id: Int
+    let code: Int?
     let url: String?
     let br: Int
     let size: Int
@@ -302,13 +303,19 @@ struct SongURLData: Decodable, Hashable {
     let freeTrialInfo: FreeTrialInfo?
     let time: Int
 
+    var hasPlayableURL: Bool {
+        guard let url else { return false }
+        return !url.isEmpty
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, url, br, size, type, level, fee, freeTrialInfo, time
+        case id, code, url, br, size, type, level, fee, freeTrialInfo, time
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        code = try? c.decode(Int.self, forKey: .code)
         url = try? c.decode(String.self, forKey: .url)
         br = (try? c.decode(Int.self, forKey: .br)) ?? 0
         size = (try? c.decode(Int.self, forKey: .size)) ?? 0

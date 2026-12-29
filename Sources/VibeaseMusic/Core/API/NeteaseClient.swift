@@ -27,9 +27,11 @@ final class NeteaseClient: @unchecked Sendable {
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
 
-    // The desktop client the eapi requests speak as, as mygo-cloudmusic's do.
-    private static let eapiUserAgent = "NeteaseMusic 9.0.90/5038 (iPhone; iOS 16.2; zh_CN)"
+    // The desktop client the eapi requests speak as. Keeping the User-Agent aligned
+    // with the Windows PC eapi header avoids NetEase's -460 risk-control rejection.
     private static let eapiAppVersion = "3.1.17.204416"
+    private static let eapiUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 NeteaseMusicDesktop/\(eapiAppVersion)"
     private static let eapiOSVersion = "Microsoft-Windows-10-Professional-build-19045-64bit"
     private static let eapiChannel = "netease"
 

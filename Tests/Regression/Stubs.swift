@@ -39,6 +39,9 @@ enum TestError: Error { case failed }
  static func finishSong(_ id: Int) {
   songWaiters[id]!.removeFirst().resume(returning: [SongURL(url: "file:///private/tmp/vibease-regression-silence.wav")])
  }
+ static func failSong(_ id: Int) {
+  songWaiters[id]!.removeFirst().resume(returning: [SongURL(url: nil)])
+ }
  static func personalFM() async throws -> [Track] { fmCalls += 1; return try await withCheckedThrowingContinuation { fmWaiters.append($0) } }
  static func fmTrash(id: Int) async throws {}
  static func lyric(id: Int) async throws -> Int? { nil }

@@ -106,7 +106,7 @@ struct ClassicSectionHeader: View {
                     headerTitleContent
                 }
                 .buttonStyle(.plain)
-                .onHover { hovering in
+                .onUnoccludedHover { hovering in
                     withAnimation(ClassicAnimation.quick) { isHovering = hovering }
                 }
             } else if let action {
@@ -114,7 +114,7 @@ struct ClassicSectionHeader: View {
                     headerTitleContent
                 }
                 .buttonStyle(.plain)
-                .onHover { hovering in
+                .onUnoccludedHover { hovering in
                     withAnimation(ClassicAnimation.quick) { isHovering = hovering }
                 }
             } else {

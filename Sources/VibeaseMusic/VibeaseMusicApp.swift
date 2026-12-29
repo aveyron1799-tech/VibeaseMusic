@@ -127,8 +127,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             }
 
-            // While the sampler is in front the keyboard plays the sampler, Space included.
-            if MainActor.assumeIsolated({ SamplerWindowController.shared.isKey }) {
+            // While the sampler (or any sheet/popover it owns) is in front, keys never leak to the player.
+            if MainActor.assumeIsolated({ SamplerWindowController.shared.ownsKeyWindow }) {
                 let used = !editingText && MainActor.assumeIsolated { SamplerWindowController.shared.handle(event) }
                 return used ? nil : event
             }

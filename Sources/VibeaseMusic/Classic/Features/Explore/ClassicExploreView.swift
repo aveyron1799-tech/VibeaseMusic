@@ -261,7 +261,7 @@ private struct ClassicCategoryChipsBar: View {
                 .opacity(travel > 0 && (isCategoryTrackHovered || isCategoryScrolling) ? 1 : 0)
             }
                 .contentShape(Rectangle())
-                .onHover { isCategoryTrackHovered = $0 }
+                .onUnoccludedHover { isCategoryTrackHovered = $0 }
                 .gesture(DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         guard thumbTravel > 0 else { return }

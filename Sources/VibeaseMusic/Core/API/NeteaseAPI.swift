@@ -368,22 +368,62 @@ enum NeteaseAPI {
         let data: [SongURLData]
     }
 
+    private static func songURLFallbackQualities(for level: String) -> [String] {
+        switch level {
+        case "hires", "lossless":
+            return [level, "exhigh", "standard"]
+        case "exhigh", "higher":
+            return [level, "standard"]
+        default:
+            return [level]
+        }
+    }
+
     static func songURL(ids: [Int], level: String, forceRefresh: Bool = false) async throws -> [SongURLData] {
         let idString = "[" + ids.map(String.init).joined(separator: ",") + "]"
-        let key = ids.count == 1
-            ? "songURL:\(ids[0]):\(level)"
-            : "songURL:batch:\(idString):\(level)"
-        return try await APICache.shared.cached(
-            key,
-            ttl: 600,
-            userScoped: true,
-            forceRefresh: forceRefresh,
-            shouldCache: { items in items.contains { $0.url != nil } }
-        ) {
-            var payload: [String: Any] = ["ids": idString, "level": level, "encodeType": "flac"]
-            if level == "sky" { payload["immerseType"] = "c51" }
-            return try await eapi(SongURLResponse.self, "/song/enhance/player/url/v1", payload).data
+        var fallback: [SongURLData]?
+        var lastError: Error?
+
+        for candidate in songURLFallbackQualities(for: level) {
+            let key = ids.count == 1
+                ? "songURL:\(ids[0]):\(candidate)"
+                : "songURL:batch:\(idString):\(candidate)"
+            do {
+                let items = try await APICache.shared.cached(
+                    key,
+                    ttl: 600,
+                    userScoped: true,
+                    forceRefresh: forceRefresh,
+                    shouldCache: { items in items.contains(where: \.hasPlayableURL) }
+                ) {
+                    // Use weapi first (serves authenticated VIP/Hi-Res streams reliably
+                    // without device-fingerprint risk control), falling back to eapi if needed.
+                    var payload: [String: Any] = ["ids": idString, "level": candidate, "encodeType": "flac"]
+                    if candidate == "sky" { payload["immerseType"] = "c51" }
+                    do {
+                        return try await weapi(SongURLResponse.self, "/song/enhance/player/url/v1", payload).data
+                    } catch {
+                        return try await eapi(SongURLResponse.self, "/song/enhance/player/url/v1", payload).data
+                    }
+                }
+                if items.contains(where: { $0.hasPlayableURL && $0.freeTrialInfo == nil }) {
+                    return items
+                }
+                if fallback == nil || (!(fallback?.contains(where: \.hasPlayableURL) ?? false) && items.contains(where: \.hasPlayableURL)) {
+                    fallback = items
+                }
+                // A 404 / -110 response means the track is unavailable at every quality tier;
+                // stop immediately instead of issuing extra fallback requests.
+                if !items.isEmpty && items.allSatisfy({ !$0.hasPlayableURL && ($0.code == 404 || $0.code == -110) }) {
+                    break
+                }
+            } catch {
+                lastError = error
+            }
         }
+        if let fallback { return fallback }
+        if let lastError { throw lastError }
+        return []
     }
 
     static func invalidateSongURLCache(id: Int) {

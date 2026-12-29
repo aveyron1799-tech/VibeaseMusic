@@ -165,6 +165,7 @@ final class PlayerService {
         guard !tracks.isEmpty else { return }
         invalidateFMRequests()
         isFMMode = false
+        consecutiveFailures = 0
         queue = tracks
         self.source = source
         playNextList.removeAll()
@@ -179,6 +180,7 @@ final class PlayerService {
     }
 
     func playTrack(_ track: Track) {
+        consecutiveFailures = 0
         if let idx = activeQueue.firstIndex(where: { $0.id == track.id }) {
             currentIndex = idx
             startPlaying(track)
@@ -203,6 +205,7 @@ final class PlayerService {
         playNextList.append(track)
         persistState()
         if playNow || currentTrack == nil {
+            consecutiveFailures = 0
             advanceToNext(userInitiated: true)
         } else {
             ToastCenter.shared.show(String(localized: "已添加到下一首播放"))
@@ -221,6 +224,7 @@ final class PlayerService {
             isPlaying = false
         } else if engine.currentItem == nil {
             // Restored session: re-resolve the source.
+            consecutiveFailures = 0
             startPlaying(track, indexUnchanged: true, fromPlayNext: currentIsPlayNext)
             return
         } else {
@@ -239,6 +243,7 @@ final class PlayerService {
     }
 
     func next() {
+        consecutiveFailures = 0
         advanceToNext(userInitiated: true)
     }
 
@@ -248,6 +253,7 @@ final class PlayerService {
             seek(to: 0)
             return
         }
+        consecutiveFailures = 0
         // A play-next track leaves currentIndex on the queue item that preceded it.
         if currentIsPlayNext, activeQueue.indices.contains(currentIndex) {
             startPlaying(activeQueue[currentIndex])
@@ -304,6 +310,7 @@ final class PlayerService {
 
     /// Jump to a track in the upcoming list (queue panel click).
     func jumpTo(_ track: Track) {
+        consecutiveFailures = 0
         if isFMMode {
             guard fmSessionVersion == AccountStore.shared.sessionVersion else { return }
             if let index = fmUpcoming.firstIndex(where: { $0.id == track.id }) {
@@ -384,6 +391,7 @@ final class PlayerService {
         }
         invalidateFMRequests()
         isFMMode = true
+        consecutiveFailures = 0
         fmSessionVersion = AccountStore.shared.sessionVersion
         // Stop the previous source while the first FM batch is loading.
         pause()
@@ -403,11 +411,13 @@ final class PlayerService {
     }
 
     func fmNext() {
+        consecutiveFailures = 0
         requestFMAdvance()
     }
 
     func fmTrash() {
         guard isFMMode, fmTask == nil, let track = currentTrack else { return }
+        consecutiveFailures = 0
         let session = AccountStore.shared.sessionVersion
         requestFMAdvance()
         Task {
@@ -546,17 +556,19 @@ final class PlayerService {
         }
     }
 
+    private var maxConsecutiveAutoSkips: Int {
+        if isFMMode { return 10 }
+        let otherQueueTracks = currentIsPlayNext ? activeQueue.count : max(activeQueue.count - 1, 0)
+        return min(playNextList.count + otherQueueTracks, 20)
+    }
+
     private func resolveAndLoad(_ track: Track, generation: Int) async {
         let quality = SettingsManager.shared.audioQuality.rawValue
         var data = try? await NeteaseAPI.songURL(ids: [track.id], level: quality).first
         guard !Task.isCancelled, generation == resolveGeneration else { return }
-        if data?.url == nil, quality != AudioQuality.standard.rawValue {
-            data = try? await NeteaseAPI.songURL(ids: [track.id], level: AudioQuality.standard.rawValue).first
-        }
-        guard !Task.isCancelled, generation == resolveGeneration else { return }
 
         var resolvedURL: URL?
-        if let urlString = data?.url {
+        if let urlString = data?.url, !urlString.isEmpty {
             resolvedURL = URL(string: urlString.replacingOccurrences(of: "http://", with: "https://"))
         }
 
@@ -575,11 +587,7 @@ final class PlayerService {
         guard let url = resolvedURL else {
             NeteaseAPI.invalidateSongURLCache(id: track.id)
             consecutiveFailures += 1
-            let reason = track.playability(privilege: nil,
-                                           isLoggedIn: AccountStore.shared.isLoggedIn,
-                                           vipType: AccountStore.shared.vipType).reason
-            ToastCenter.shared.show(String(localized: "《\(track.name)》无法播放\(reason.map { "：\($0)" } ?? "")"))
-            let shouldAdvance = isPlaying && consecutiveFailures < 5
+            let shouldAdvance = isPlaying && consecutiveFailures <= maxConsecutiveAutoSkips
             isPlaying = false
             NowPlayingManager.shared.updateElapsed(progress, rate: 0)
             if shouldAdvance { advanceToNext(userInitiated: false) }
@@ -622,7 +630,7 @@ final class PlayerService {
                     }
                     self.scheduleNextTrackPrefetch(generation: generation)
                 case .failed:
-                    self.handleItemFailure(item, generation: generation, error: item.error)
+                    self.handleItemFailure(item, generation: generation)
                 default:
                     break
                 }
@@ -633,7 +641,7 @@ final class PlayerService {
         ) { [weak self, weak item] _ in
             Task { @MainActor in
                 guard let self, let item else { return }
-                self.handleItemFailure(item, generation: generation, error: item.error)
+                self.handleItemFailure(item, generation: generation)
             }
         }
         engine.replaceCurrentItem(with: item)
@@ -647,7 +655,7 @@ final class PlayerService {
         }
     }
 
-    private func handleItemFailure(_ item: AVPlayerItem, generation: Int, error: Error?) {
+    private func handleItemFailure(_ item: AVPlayerItem, generation: Int) {
         guard generation == resolveGeneration, engine.currentItem === item else { return }
         guard failureHandledGeneration != generation else { return }
         failureHandledGeneration = generation
@@ -665,12 +673,8 @@ final class PlayerService {
         engine.replaceCurrentItem(with: nil)
 
         consecutiveFailures += 1
-        let reason = error?.localizedDescription
-        if shouldAdvance && consecutiveFailures < 5 {
-            ToastCenter.shared.show(String(localized: "《\(currentTrack?.name ?? "歌曲")》播放失败，正在跳过"))
+        if shouldAdvance && consecutiveFailures <= maxConsecutiveAutoSkips {
             advanceToNext(userInitiated: false)
-        } else {
-            ToastCenter.shared.show(reason.map { String(localized: "播放失败：\($0)") } ?? String(localized: "播放失败"))
         }
     }
 

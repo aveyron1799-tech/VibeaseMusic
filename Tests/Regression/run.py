@@ -49,8 +49,8 @@ with tempfile.TemporaryDirectory(prefix='vibease-regressions-') as tmp:
     (temp / 'Stubs.swift').write_text((tests / 'Stubs.swift').read_text().replace(
         '/private/tmp/vibease-regression-silence.wav', wav_path))
     checks = (tests / 'Checks.swift').read_text().replace(
-        '  print("ALL 16 CHECKS PASSED")',
-        f'  UserDefaults.standard.removePersistentDomain(forName: "{suite}")\n  print("ALL 16 CHECKS PASSED")')
+        '  print("ALL 19 CHECKS PASSED")',
+        f'  UserDefaults.standard.removePersistentDomain(forName: "{suite}")\n  print("ALL 19 CHECKS PASSED")')
     (temp / 'Checks.swift').write_text(checks)
     with wave.open(wav_path, 'wb') as wav:
         wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(8000)

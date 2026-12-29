@@ -121,6 +121,46 @@ import Foundation
   NeteaseAPI.cloudWaiters.removeFirst().resume(returning: CloudResponse(data: [CloudSongItem(simpleSong: Track(id: 333))]))
   await cloudTask.value; assert(cloud.items.first?.simpleSong?.id == 666)
   print("PASS cloud songs reject old account response")
-  print("ALL 16 CHECKS PASSED")
+
+  ToastCenter.shared.current = nil
+  p.repeatMode = .off
+  p.play(tracks: [Track(id: 201), Track(id: 202), Track(id: 203)], source: .none)
+  await settle()
+  NeteaseAPI.failSong(201); await settle()
+  assert(p.currentTrack?.id == 202 && ToastCenter.shared.current == nil, "Unplayable track should skip silently")
+  NeteaseAPI.failSong(202); await settle()
+  assert(p.currentTrack?.id == 203 && ToastCenter.shared.current == nil, "Consecutive unplayable tracks should skip silently")
+  p.pause(); NeteaseAPI.finishSong(203); await settle()
+  print("PASS unplayable tracks skip silently to next")
+
+  ToastCenter.shared.current = nil
+  p.repeatMode = .all
+  p.play(tracks: [Track(id: 210)], source: .none)
+  await settle()
+  NeteaseAPI.failSong(210); await settle()
+  assert(!p.isPlaying && ToastCenter.shared.current == nil && (NeteaseAPI.songWaiters[210]?.isEmpty ?? true),
+         "Single unplayable track under repeat-all must stop without looping or toasting")
+  p.play(tracks: [Track(id: 211), Track(id: 212)], source: .none)
+  await settle()
+  NeteaseAPI.failSong(211); await settle()
+  assert(p.currentTrack?.id == 212 && ToastCenter.shared.current == nil,
+         "Manual play resets consecutive failure budget")
+  p.pause(); NeteaseAPI.finishSong(212); await settle()
+  print("PASS repeat-all loop guard and failure counter reset")
+
+  ToastCenter.shared.current = nil
+  p.play(tracks: [Track(id: 220), Track(id: 221)], source: .none)
+  await settle()
+  NeteaseAPI.finishSong(220); await settle()
+  if let failedItem = p.engine.currentItem {
+      p.handleItemFailure(failedItem, generation: p.resolveGeneration)
+      await settle()
+  }
+  assert(p.currentTrack?.id == 221 && ToastCenter.shared.current == nil,
+         "Playback item failure should skip silently without toast")
+  p.pause(); NeteaseAPI.finishSong(221); await settle()
+  print("PASS playback item failure skips silently")
+
+  print("ALL 19 CHECKS PASSED")
  }
 }

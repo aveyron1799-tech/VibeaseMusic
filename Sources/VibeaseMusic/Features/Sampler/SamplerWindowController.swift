@@ -14,6 +14,10 @@ final class SamplerWindowController: NSObject, NSWindowDelegate {
     private let songSource = PlayerSongSource()
 
     var isKey: Bool { window?.isKeyWindow == true }
+    var ownsKeyWindow: Bool {
+        guard let window, let key = NSApp.keyWindow else { return false }
+        return key === window || key.parent === window || key.sheetParent === window
+    }
 
     func show(loadingCurrentSong: Bool = false) {
         let session = session ?? makeSession()
@@ -46,6 +50,7 @@ final class SamplerWindowController: NSObject, NSWindowDelegate {
     }
 
     func handle(_ event: NSEvent) -> Bool {
+        guard let window, window.isKeyWindow, window.attachedSheet == nil, event.window === window else { return false }
         guard let session, let keyboard else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.type == .keyDown, event.keyCode == 6, modifiers == .command || modifiers == [.command, .shift] {

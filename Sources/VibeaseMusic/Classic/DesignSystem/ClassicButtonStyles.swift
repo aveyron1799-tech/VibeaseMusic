@@ -104,7 +104,7 @@ struct ClassicChipButtonStyle: ButtonStyle {
                 .scaleEffect(configuration.isPressed ? 0.95 : (isHovering ? 1.03 : 1.0))
                 .animation(ClassicAnimation.spring, value: configuration.isPressed)
                 .animation(ClassicAnimation.spring, value: isHovering)
-                .onHover { isHovering = $0 }
+                .onUnoccludedHover { isHovering = $0 }
         }
     }
 }

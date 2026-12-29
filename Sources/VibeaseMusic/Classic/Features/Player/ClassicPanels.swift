@@ -33,14 +33,15 @@ struct ClassicLyricsPanel: View {
         .frame(maxHeight: .infinity)
         .background {
             ZStack {
-                ClearLiquidGlassBacking(
-                    cornerRadius: radius,
-                    tint: isDark ? Color(white: 0.08).opacity(0.40) : Color.white.opacity(0.36)
-                )
-                shape.fill(isDark ? Color(white: 0.07).opacity(0.78) : Color.white.opacity(0.84))
+                ClassicPanelGlassSurface(cornerRadius: radius)
+                OverlayPointerBarrier()
             }
+            .contentShape(shape)
+            .onTapGesture {}
         }
         .clipShape(shape)
+        .contentShape(shape)
+        .environment(\.isInsideOverlayPanel, true)
         .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
         .shadow(color: .black.opacity(isDark ? 0.34 : 0.09), radius: 18, y: 6)
     }
@@ -147,12 +148,16 @@ struct ClassicQueuePanel: View {
         .frame(width: 340)
         .frame(maxHeight: .infinity)
         .background {
-            ClearLiquidGlassBacking(
-                cornerRadius: radius,
-                tint: isDark ? Color(white: 0.08).opacity(0.54) : Color.white.opacity(0.60)
-            )
+            ZStack {
+                ClassicPanelGlassSurface(cornerRadius: radius)
+                OverlayPointerBarrier()
+            }
+            .contentShape(shape)
+            .onTapGesture {}
         }
         .clipShape(shape)
+        .contentShape(shape)
+        .environment(\.isInsideOverlayPanel, true)
         .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
         .shadow(color: .black.opacity(isDark ? 0.34 : 0.09), radius: 18, y: 6)
     }
@@ -241,5 +246,56 @@ private struct ClassicQueueRow: View {
         }
         .buttonStyle(.classicInteractiveRow)
         .onHover { isHovering = $0 }
+    }
+}
+
+// MARK: - Panel backdrop
+
+/// Deterministic frosted glass surface shared by the lyrics and queue panels.
+///
+/// Native `Glass.clear` renders much more transparent on an active primary
+/// display than on an inactive secondary display on macOS 26/27, so artwork
+/// behind the panel bleeds through the lyrics and queue rows. This fixed
+/// surface matches the calmer, high-legibility look of the secondary display
+/// on every display and in both active and inactive states.
+private struct ClassicPanelGlassSurface: View {
+    let cornerRadius: CGFloat
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = colorScheme == .dark
+
+        ZStack {
+            shape.fill(
+                LinearGradient(
+                    stops: isDark
+                        ? [
+                            .init(color: Color(white: 0.12).opacity(0.93), location: 0.0),
+                            .init(color: Color(white: 0.092).opacity(0.93), location: 1.0),
+                        ]
+                        : [
+                            .init(color: Color.white.opacity(0.93), location: 0.0),
+                            .init(color: Color(white: 0.965).opacity(0.93), location: 1.0),
+                        ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+
+            LinearGradient(
+                stops: [
+                    .init(color: .white.opacity(isDark ? 0.055 : 0.34), location: 0.0),
+                    .init(color: .white.opacity(isDark ? 0.015 : 0.10), location: 0.28),
+                    .init(color: .clear, location: 0.56),
+                    .init(color: .white.opacity(isDark ? 0.025 : 0.12), location: 1.0),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .clipShape(shape)
+        }
+        .allowsHitTesting(false)
     }
 }

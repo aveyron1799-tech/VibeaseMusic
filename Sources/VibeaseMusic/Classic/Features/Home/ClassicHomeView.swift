@@ -562,7 +562,7 @@ struct ClassicFeatureCard: View {
         .shadow(color: gradient[0].opacity(isHovering ? 0.14 : 0.04), radius: isHovering ? 12 : 4, y: 4)
         .offset(y: isHovering && !reduceMotion ? -3 : 0)
         .contentShape(shape)
-        .onHover { isHovering = $0 }
+        .onUnoccludedHover { isHovering = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isHovering)
     }
 }

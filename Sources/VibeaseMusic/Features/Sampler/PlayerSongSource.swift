@@ -41,16 +41,14 @@ final class PlayerSongSource: SongSourceProviding {
 
     private func resolve(_ track: Track) async throws -> (URL, String?, Bool) {
         let settings = SettingsManager.shared
-        var data = try? await NeteaseAPI.songURL(ids: [track.id], level: settings.audioQuality.rawValue, forceRefresh: true).first
-        if data?.url == nil, settings.audioQuality != .standard {
-            data = try? await NeteaseAPI.songURL(ids: [track.id], level: AudioQuality.standard.rawValue, forceRefresh: true).first
-        }
+        let data = try? await NeteaseAPI.songURL(ids: [track.id], level: settings.audioQuality.rawValue, forceRefresh: true).first
         try Task.checkCancellation()
-        if data?.url == nil || data?.freeTrialInfo != nil, settings.enableUnblock,
+        if data?.hasPlayableURL != true || data?.freeTrialInfo != nil, settings.enableUnblock,
            let unblocked = await UnblockService.resolve(track) {
             return (unblocked.url, nil, false)
         }
-        guard let text = data?.url, let url = URL(string: text.replacingOccurrences(of: "http://", with: "https://")) else {
+        guard let text = data?.url, !text.isEmpty,
+              let url = URL(string: text.replacingOccurrences(of: "http://", with: "https://")) else {
             throw SongSourceError.unavailable
         }
         return (url, data?.level, data?.freeTrialInfo != nil)

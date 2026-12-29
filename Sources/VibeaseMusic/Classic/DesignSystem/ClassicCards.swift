@@ -168,7 +168,7 @@ private struct ClassicShelfPagerOverlay: View {
         }
         .padding(.bottom, 50)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onHover { isHovering = $0 }
+        .onUnoccludedHover { isHovering = $0 }
     }
 
     private func pagerButton(direction: Int, available: Bool) -> some View {

@@ -256,7 +256,7 @@ public final class SamplerSession {
 
     // MARK: - Engine sync
 
-    private func pushWholeProject() {
+    func pushWholeProject() {
         engine.setTempo(project.bpm)
         engine.setSwing(project.swing)
         engine.setMaster(KernelMapping.master(project.master))
@@ -267,6 +267,7 @@ public final class SamplerSession {
         engine.setSections(KernelMapping.sections(project))
         if let slot = project.patternIndex(selectedPatternID) { engine.selectPattern(slot: slot, immediately: true) }
         for pad in project.pads.indices { reloadPad(pad) }
+        engine.setDeckBuffer(deck.buffer)
         syncSongMode()
         updateRouting()
     }

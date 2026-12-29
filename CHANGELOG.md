@@ -11,7 +11,9 @@ counterparts. 段落格式：`## <版本号> - <日期>`，条目必须写成单
 ### Added / 新增
 
 - Immersive full screen (⇧⌘F, or the expand button on the now-playing page): fills every connected display with native-resolution artwork, extra-large synced lyrics and an artwork-derived ambient backdrop; controls appear on pointer movement, displays stay awake while music plays, Esc exits
+- VS-16 Sampler Mode (⇧⌘E, or the sampler button on the player bar): an independent DAW-grade sampler and drum-machine window that converts the currently playing song into a sliceable waveform, with 64 pads, step sequencer, song arranger, real-time C++ DSP engine, offline mix/stems/MIDI export, microphone sampling, AKAI MPK mini 3 hardware integration, drag-in audio import, and a 3D vinyl record-crate sample library preserving song metadata and album art
 - 全屏沉浸播放（⇧⌘F，或播放页右上角展开按钮）：铺满所有已连接的显示器，超清封面、超大同步歌词与取自封面的弥散背景；移动鼠标才浮现控制条，播放时阻止熄屏，按 Esc 退出
+- VS-16 采样台模式（⇧⌘E，或播放条右侧采样按钮）：独立窗口的专业采样器与鼓机工作站，可将当前播放歌曲一键转为波形切片，集成 64 打击垫、步进音序器、多段编排、C++ 实时音频内核、混音/分轨/MIDI 导出、麦克风录音采样、AKAI MPK mini 3 真机适配、外部音频拖入与保留原曲信息的 3D 黑胶唱片箱采样库
 
 ### Fixed / 修复
 
@@ -19,10 +21,18 @@ counterparts. 段落格式：`## <版本号> - <日期>`，条目必须写成单
 - Synced lyrics stuttered on every line change because font size was animated inside a lazy stack, re-wrapping text each frame; lines are now laid out once and moved by render-server springs
 - Opening/closing the now-playing page from the player-bar artwork felt slow and rough — the whole page was rebuilt and repositioned by SwiftUI on every frame; the page now slides as one already-composited layer driven by the render server, its colors are ready on the first frame, and the motion settles about 40% sooner
 - "暂无歌词"/"纯音乐" sat at the middle of the window instead of the lyrics column; the note is now centered inside the lyrics area
+- The lyrics and queue side panels looked washed out on the primary display because native clear glass renders far more transparent in an active window than on an inactive secondary display; both panels now share the same deterministic frosted surface on every display and window state
+- Hovering over the lyrics or queue side panel could still trigger hover states (such as red play buttons on playlist cards) on the page underneath; both panels now isolate pointer hit-testing and block underlying shelf/grid hover reactions
+- NetEase VIP accounts were routed to third-party sources on almost every song because the eapi request sent a mismatched iPhone User-Agent with a Windows PC header, triggering `-460` risk-control errors; track URL resolution now uses weapi with aligned desktop eapi headers so official VIP and lossless/Hi-Res streams play directly
+- Unplayable tracks or playback failures now skip silently to the next song without popping up failure toast banners
 - 接双显示器播放音乐时整个界面帧率减半的问题 —— 菜单栏胶囊的波形动画每帧重绘，AppKit 每次都要为另一块屏的菜单栏重新截图；所有循环播放指示动画改由 Core Animation 执行
 - 歌词每次换行卡顿的问题 —— 旧实现在懒加载列表里对字号做动画，逐帧重新折行；现在每行只排版一次，位移由渲染服务端的弹簧动画完成
 - 从播放条封面展开/收起播放页偏慢且不顺 —— 旧实现每帧都由 SwiftUI 在主线程重建并移动整页；现在整页作为一张合成好的图层由渲染服务端推动，第一帧就带好封面与背景色，动画收稳也快了约四成
 - “暂无歌词 / 纯音乐”提示之前落在整个窗口正中，现在改为在右侧歌词区域内居中
+- 歌词与播放队列侧栏在主显示器上的背景过于通透、文字容易被封面干扰 —— 两个面板统一改为与副显示器一致的磨砂玻璃背景，在各显示器与窗口状态下保持一致的可读性
+- 鼠标悬停在歌词或播放队列面板上时，底层歌单卡片仍会弹出红色播放按钮的问题 —— 两个面板现已阻断指针穿透与底层卡片架/网格的悬停响应
+- 网易云会员听歌几乎全部回退到第三方音源的问题 —— `eapi` 请求此前在 PC 请求头中携带了不匹配的 iPhone User-Agent，触发 `-460` 风控错误；现已改为优先通过 `weapi` 获取歌曲地址并修正 `eapi` 桌面端指纹，会员与无损/Hi-Res 官方音源可直接正常播放
+- 遇到无法播放或加载失败的歌曲时不再弹出失败提示，直接静默跳过到下一首
 
 ### Improved / 改进
 
