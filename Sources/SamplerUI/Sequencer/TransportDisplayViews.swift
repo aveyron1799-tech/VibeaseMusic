@@ -441,7 +441,6 @@ struct MIDIActivityLamp: NSViewRepresentable {
     final class LampView: NSView {
         private var session: SamplerSession?
         private var isConnected = false
-        private var hitToken: UUID?
         private var driver: DisplayLinkDriver?
         private var flashUntil: CFTimeInterval = 0
         private var flashAlpha: CGFloat = 0
@@ -482,16 +481,10 @@ struct MIDIActivityLamp: NSViewRepresentable {
         private func subscribe() {
             unsubscribe()
             guard let session else { return }
-            hitToken = session.onHit { [weak self] hit in
-                guard hit.source == .midi else { return }
-                self?.triggerFlash()
-            }
+            session.onMIDIActivity = { [weak self] in self?.triggerFlash() }
         }
 
-        private func unsubscribe() {
-            if let hitToken { session?.removeHitHandler(hitToken) }
-            hitToken = nil
-        }
+        private func unsubscribe() { session?.onMIDIActivity = nil }
 
         func triggerFlash() {
             flashUntil = CACurrentMediaTime() + 0.16

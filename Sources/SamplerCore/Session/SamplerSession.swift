@@ -194,6 +194,13 @@ public final class SamplerSession {
         undoneOrder.removeAll()
     }
 
+    /// Closes the current undo step. Call when a stroke or drag ends, so the next one starts
+    /// its own step even if it follows at once.
+    public func endGesture() { lastEdit = nil }
+
+    public var canUndoAny: Bool { canUndo || deck.canUndo }
+    public var canRedoAny: Bool { canRedo || deck.canRedo }
+
     /// Undoes the most recent change, whether it was made on the bench or in the project.
     public func undoLatest() {
         while let scope = editOrder.popLast() {
@@ -1030,7 +1037,11 @@ public final class SamplerSession {
     /// Set by the crate while it is on screen, so knobs and pads browse records there.
     @ObservationIgnored public var crateControl: ((MIDIControlEvent) -> Bool)?
 
+    /// Fires for every message from the controller, knobs and joystick included.
+    @ObservationIgnored public var onMIDIActivity: (() -> Void)?
+
     private func handleMIDI(_ event: MIDIControlEvent) {
+        if event != .disconnected { onMIDIActivity?() }
         if page == .crate, crateControl?(event) == true { return }
         switch event {
         case .padDown(let index, _):

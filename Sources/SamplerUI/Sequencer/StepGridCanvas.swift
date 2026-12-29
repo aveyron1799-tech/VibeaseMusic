@@ -1099,6 +1099,7 @@ final class StepGridDocumentView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         dragMode = .none
+        session.endGesture()
         visitedCells.removeAll()
         lastDragPoint = nil
         if velocityHUD != nil {
@@ -1481,6 +1482,7 @@ final class StepVelocityDocumentView: NSView {
 
     override func mouseDown(with event: NSEvent) { editVelocity(at: event) }
     override func mouseDragged(with event: NSEvent) { editVelocity(at: event) }
+    override func mouseUp(with event: NSEvent) { session.endGesture() }
 
     private func editVelocity(at event: NSEvent) {
         guard let model, let metrics else { return }
@@ -1491,7 +1493,10 @@ final class StepVelocityDocumentView: NSView {
         let normalized = min(max(1.0 - Double((pt.y - 7) / usableH), 0.05), 1.0)
 
         if let existing = model.pattern.event(pad: pad, step: step, grid: model.grid) {
-            session.editEvent(existing.id, coalesce: "velLane") { $0.velocity = normalized }
+            session.editPattern(coalesce: "paint") { pattern in
+                guard let index = pattern.events.firstIndex(where: { $0.id == existing.id }) else { return }
+                pattern.events[index].velocity = normalized
+            }
         } else {
             session.setStep(pad: pad, step: step, on: true, velocity: normalized)
         }

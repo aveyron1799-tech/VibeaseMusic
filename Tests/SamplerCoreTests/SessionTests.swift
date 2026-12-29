@@ -71,6 +71,15 @@ struct SessionTests {
         #expect(session.selectedPattern.events.isEmpty)
     }
 
+    @Test func separateClicksAreSeparateUndoSteps() {
+        let session = makeSession()
+        session.setStep(pad: 0, step: 0, on: true)
+        session.endGesture()
+        session.setStep(pad: 0, step: 4, on: true)
+        session.undo()
+        #expect(session.selectedPattern.events.map(\.tick) == [0])
+    }
+
     @Test func growingAPatternRepeatsItAndShrinkingTrims() {
         let session = makeSession()
         session.setStep(pad: 0, step: 4, on: true)

@@ -107,14 +107,14 @@ struct TransportBarView: View {
     private var undoRedoCluster: some View {
         HStack(spacing: 2) {
             SKIconKey(systemName: "arrow.uturn.backward", help: "撤销 (⌘Z)", size: 11) {
-                session.undo()
+                session.undoLatest()
             }
-            .disabled(!session.canUndo)
+            .disabled(!session.canUndoAny)
 
             SKIconKey(systemName: "arrow.uturn.forward", help: "重做 (⇧⌘Z)", size: 11) {
-                session.redo()
+                session.redoLatest()
             }
-            .disabled(!session.canRedo)
+            .disabled(!session.canRedoAny)
         }
         .background { WindowDragBlocker() }
     }
