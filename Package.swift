@@ -15,6 +15,8 @@ let package = Package(
         .executableTarget(
             name: "VibeaseMusic",
             dependencies: [
+                "SamplerCore",
+                "SamplerUI",
                 .product(name: "Sparkle", package: "Sparkle"),
             ],
             path: "Sources/VibeaseMusic",
@@ -29,5 +31,41 @@ let package = Package(
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
             ]
         ),
-    ]
+        // Real-time audio kernel. C++ so the render path never touches ARC or Swift runtime locks.
+        .target(
+            name: "SamplerDSP",
+            path: "Sources/SamplerDSP",
+            cxxSettings: [
+                // Debug builds must still render 64 voices inside a 128-frame buffer.
+                .unsafeFlags(["-O3"]),
+            ]
+        ),
+        .target(
+            name: "SamplerCore",
+            dependencies: ["SamplerDSP"],
+            path: "Sources/SamplerCore",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "SamplerUI",
+            dependencies: ["SamplerCore"],
+            path: "Sources/SamplerUI",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        // Development host: opens the sampler with synthetic data, no account or network needed.
+        .executableTarget(
+            name: "SamplerPlayground",
+            dependencies: ["SamplerCore", "SamplerUI"],
+            path: "Sources/SamplerPlayground",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "SamplerCoreTests",
+            dependencies: ["SamplerCore", "SamplerDSP"],
+            path: "Tests/SamplerCoreTests",
+            resources: [.copy("Fixtures")],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+    ],
+    cxxLanguageStandard: .cxx20
 )
