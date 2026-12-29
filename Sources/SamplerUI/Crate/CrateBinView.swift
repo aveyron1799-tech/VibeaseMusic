@@ -7,21 +7,26 @@ import SwiftUI
 /// Only sleeves near the current index exist as layers, keeping fast flips across 300+ sleeves at 60 fps.
 struct CrateBinRepresentable: NSViewRepresentable {
     let session: SamplerSession
+    let state: CrateState
     let snapshot: CrateSnapshot
     let pulledSleeveID: String?
     let scrollRequestToken: Int
     let scrollRequestIndex: Int?
     let scrollRequestAnimated: Bool
     let stepRequestToken: Int
-    let stepRequestDelta: Double
+    let stepCumulativeDelta: Double
     let reduceMotion: Bool
     let onFocusChanged: (String) -> Void
     let onPullSleeve: (String) -> Void
     let onReturnPulled: () -> Void
-    let onArrowVertical: (Int) -> Void
 
     func makeNSView(context: Context) -> CrateBinNSView {
-        let view = CrateBinNSView(session: session)
+        let view = CrateBinNSView(session: session, state: state)
+        view.syncInitialNavigationState(
+            scrollToken: scrollRequestToken,
+            stepToken: stepRequestToken,
+            stepCumulativeDelta: stepCumulativeDelta
+        )
         apply(to: view)
         return view
     }
@@ -30,21 +35,27 @@ struct CrateBinRepresentable: NSViewRepresentable {
         apply(to: view)
     }
 
+    static func dismantleNSView(_ view: CrateBinNSView, coordinator: ()) {
+        view.teardown()
+    }
+
     private func apply(to view: CrateBinNSView) {
-        view.onFocusChanged = onFocusChanged
-        view.onPullSleeve = onPullSleeve
-        view.onReturnPulled = onReturnPulled
-        view.onArrowVertical = onArrowVertical
-        view.reduceMotion = reduceMotion
-        view.updateSnapshot(snapshot, pulledSleeveID: pulledSleeveID)
-        view.handleScrollRequest(token: scrollRequestToken, index: scrollRequestIndex, animated: scrollRequestAnimated)
-        view.handleStepRequest(token: stepRequestToken, delta: stepRequestDelta)
+        view.performSwiftUIUpdate {
+            view.onFocusChanged = onFocusChanged
+            view.onPullSleeve = onPullSleeve
+            view.onReturnPulled = onReturnPulled
+            view.reduceMotion = reduceMotion
+            view.updateSnapshot(snapshot, pulledSleeveID: pulledSleeveID)
+            view.handleScrollRequest(token: scrollRequestToken, index: scrollRequestIndex, animated: scrollRequestAnimated)
+            view.handleStepRequest(token: stepRequestToken, cumulativeDelta: stepCumulativeDelta)
+        }
     }
 }
 
 /// Pure AppKit + Core Animation record bin view.
 final class CrateBinNSView: NSView, NSDraggingSource {
     private let session: SamplerSession
+    private let state: CrateState
     private let physics = CratePhysicsEngine()
 
     private var snapshot = CrateSnapshot(sections: [])
@@ -54,10 +65,12 @@ final class CrateBinNSView: NSView, NSDraggingSource {
     var onFocusChanged: ((String) -> Void)?
     var onPullSleeve: ((String) -> Void)?
     var onReturnPulled: (() -> Void)?
-    var onArrowVertical: ((Int) -> Void)?
 
     private var lastScrollRequestToken = 0
     private var lastStepRequestToken = 0
+    private var consumedStepCumulativeDelta: Double = 0
+    private var isUpdatingFromSwiftUI = false
+    private var isWindowHiddenOrMiniaturized = false
 
     // MARK: Core Animation scene graph
 
@@ -70,7 +83,6 @@ final class CrateBinNSView: NSView, NSDraggingSource {
     /// sleeves receding to negative Z are never depth-clipped by the background plane.
     private let stageHostLayer = CALayer()
     private let stageLayer = CATransformLayer()
-    private var didClaimInitialFocus = false
 
     private var activeSleeves: [Int: SleeveLayerNode] = [:]
     private var sleevePool: [SleeveLayerNode] = []
@@ -79,14 +91,17 @@ final class CrateBinNSView: NSView, NSDraggingSource {
 
     /// Cached 2D hit rects updated whenever layers are positioned.
     private var sleeveHitRects: [(index: Int, rect: CGRect, offset: Double)] = []
-    private var dividerHitRects: [(sleeveIndex: Int, rect: CGRect)] = []
+    private var dividerHitRects: [(sleeveIndex: Int, rect: CGRect, offset: Double)] = []
 
-    // MARK: Display link & interaction state
+    // MARK: Display link, window lifecycle & interaction state
 
     private var displayLink: CADisplayLink?
+    private var windowObservers: [NSObjectProtocol] = []
     private var lastFrameTimestamp: CFTimeInterval = 0
     private var lastReportedFocusID: String?
     private var didUseTrackpadThisGesture = false
+    private var reduceMotionAccumulator: Double = 0
+    private var lastInputEventTimestamp: TimeInterval?
 
     /// Frame timing instrumentation for verification (rolling average during active motion).
     private(set) var recentFrameMs: Double = 0
@@ -106,8 +121,9 @@ final class CrateBinNSView: NSView, NSDraggingSource {
     private var floorY: CGFloat = 86
     private var behindZStep: CGFloat = 76
 
-    init(session: SamplerSession) {
+    init(session: SamplerSession, state: CrateState) {
         self.session = session
+        self.state = state
         super.init(frame: .zero)
         wantsLayer = true
         layer?.masksToBounds = true
@@ -117,11 +133,41 @@ final class CrateBinNSView: NSView, NSDraggingSource {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        displayLink?.invalidate()
+        displayLink = nil
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+    }
+
     // Native bottom-up coordinates match Core Animation 3D (+Y up, +Z toward viewer) with zero flips.
     override var isFlipped: Bool { false }
     override var mouseDownCanMoveWindow: Bool { false }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func syncInitialNavigationState(scrollToken: Int, stepToken: Int, stepCumulativeDelta: Double) {
+        lastScrollRequestToken = scrollToken
+        lastStepRequestToken = stepToken
+        consumedStepCumulativeDelta = stepCumulativeDelta
+    }
+
+    func performSwiftUIUpdate(_ body: () -> Void) {
+        isUpdatingFromSwiftUI = true
+        defer { isUpdatingFromSwiftUI = false }
+        body()
+    }
+
+    func teardown() {
+        endActiveInteraction(snapIfNeeded: false)
+        removeWindowObservers()
+        teardownDisplayLink()
+        onFocusChanged = nil
+        onPullSleeve = nil
+        onReturnPulled = nil
+    }
 
     private func setupScene() {
         guard let root = layer else { return }
@@ -174,28 +220,107 @@ final class CrateBinNSView: NSView, NSDraggingSource {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        removeWindowObservers()
         if let window {
+            isWindowHiddenOrMiniaturized = window.isMiniaturized || NSApp.isHidden
+            installWindowObservers(for: window)
             setupDisplayLink()
             layoutSceneLayers(animatedCrossfade: false)
-            if !didClaimInitialFocus {
-                didClaimInitialFocus = true
-                DispatchQueue.main.async { [weak self, weak window] in
-                    guard let self, let window, window.firstResponder is NSText else { return }
-                    // Prevent macOS from auto-focusing the search box on initial page open.
-                    window.makeFirstResponder(self)
+            if !state.didClaimInitialFocus {
+                state.didClaimInitialFocus = true
+                if session.library.query.text.isEmpty {
+                    DispatchQueue.main.async { [weak self, weak window] in
+                        guard let self, let window,
+                              self.session.library.query.text.isEmpty,
+                              window.firstResponder is NSText else { return }
+                        // Prevent macOS from auto-focusing the search box on initial page open.
+                        window.makeFirstResponder(self)
+                    }
                 }
             }
         } else {
+            endActiveInteraction(snapIfNeeded: false)
             teardownDisplayLink()
         }
     }
 
+    private func installWindowObservers(for window: NSWindow) {
+        let nc = NotificationCenter.default
+        windowObservers = [
+            nc.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.endActiveInteraction(snapIfNeeded: false)
+                    self?.teardownDisplayLink()
+                }
+            },
+            nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isWindowHiddenOrMiniaturized = true
+                    self?.endActiveInteraction(snapIfNeeded: false)
+                    self?.pauseDisplayLink()
+                }
+            },
+            nc.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isWindowHiddenOrMiniaturized = NSApp.isHidden
+                    self?.resumeDisplayLinkIfSettling()
+                }
+            },
+            nc.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.endActiveInteraction(snapIfNeeded: true)
+                }
+            },
+            nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isWindowHiddenOrMiniaturized = true
+                    self?.endActiveInteraction(snapIfNeeded: false)
+                    self?.pauseDisplayLink()
+                }
+            },
+            nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isWindowHiddenOrMiniaturized = self.window?.isMiniaturized ?? false
+                    self.resumeDisplayLinkIfSettling()
+                }
+            },
+        ]
+    }
+
+    private func removeWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+    }
+
+    private func endActiveInteraction(snapIfNeeded: Bool) {
+        dragMode = .none
+        didUseTrackpadThisGesture = false
+        reduceMotionAccumulator = 0
+        lastInputEventTimestamp = nil
+        if physics.isInteracting {
+            physics.endInteraction(count: snapshot.sleeves.count)
+            if snapIfNeeded && !isWindowHiddenOrMiniaturized {
+                wakeDisplayLink()
+            }
+        }
+    }
+
     private func setupDisplayLink() {
-        guard displayLink == nil else { return }
-        let link = self.displayLink(target: self, selector: #selector(onDisplayLink(_:)))
+        guard displayLink == nil, window != nil else { return }
+        let target = CrateDisplayLinkTarget { [weak self] link in
+            self?.onDisplayLink(link)
+        }
+        let link = self.displayLink(target: target, selector: #selector(CrateDisplayLinkTarget.step(_:)))
         link.add(to: .main, forMode: .common)
         link.isPaused = true
         displayLink = link
+    }
+
+    private func pauseDisplayLink() {
+        displayLink?.isPaused = true
     }
 
     private func teardownDisplayLink() {
@@ -203,13 +328,21 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         displayLink = nil
     }
 
+    private func resumeDisplayLinkIfSettling() {
+        guard !isWindowHiddenOrMiniaturized, !snapshot.sleeves.isEmpty else { return }
+        if physics.targetIndex != nil || abs(physics.velocity) > 0.004 {
+            wakeDisplayLink()
+        }
+    }
+
     private func wakeDisplayLink() {
+        guard !isWindowHiddenOrMiniaturized else { return }
         guard !reduceMotion else {
             // In Reduce Motion, settle directly with a clean crossfade and never animate 3D motion.
             if let target = physics.targetIndex {
                 physics.snapImmediately(to: target, count: snapshot.sleeves.count)
             } else {
-                physics.snapImmediately(to: physics.roundedIndex, count: snapshot.sleeves.count)
+                physics.snapImmediately(to: physics.clampedIndex(count: snapshot.sleeves.count), count: snapshot.sleeves.count)
             }
             layoutSceneLayers(animatedCrossfade: true)
             reportFocusIfNeeded()
@@ -222,7 +355,11 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         }
     }
 
-    @objc private func onDisplayLink(_ link: CADisplayLink) {
+    private func onDisplayLink(_ link: CADisplayLink) {
+        guard !isWindowHiddenOrMiniaturized else {
+            link.isPaused = true
+            return
+        }
         let startCPU = CACurrentMediaTime()
         let now = link.timestamp
         let dt = lastFrameTimestamp > 0 ? (now - lastFrameTimestamp) : (1.0 / 60.0)
@@ -247,14 +384,20 @@ final class CrateBinNSView: NSView, NSDraggingSource {
     // MARK: Data updates
 
     func updateSnapshot(_ next: CrateSnapshot, pulledSleeveID: String?) {
-        let sleevesChanged = next != snapshot
+        let previous = snapshot
+        let snapshotChanged = next != previous
         let pulledChanged = pulledSleeveID != self.pulledSleeveID
-        let previousFocusedID = snapshot.sleeve(at: physics.roundedIndex)?.id
+        let structuralChanged = snapshotChanged && (
+            next.sleeves.count != previous.sleeves.count
+                || next.dividers != previous.dividers
+                || zip(next.sleeves, previous.sleeves).contains { $0.id != $1.id }
+        )
+        let previousFocusedID = previous.sleeve(at: physics.clampedIndex(count: previous.sleeves.count))?.id
 
         snapshot = next
         self.pulledSleeveID = pulledSleeveID
 
-        if sleevesChanged {
+        if structuralChanged {
             if let previousFocusedID, let newIndex = next.index(of: previousFocusedID) {
                 physics.snapImmediately(to: newIndex, count: next.sleeves.count)
             } else {
@@ -263,6 +406,18 @@ final class CrateBinNSView: NSView, NSDraggingSource {
             recycleAllLayers()
             layoutSceneLayers(animatedCrossfade: false)
             reportFocusIfNeeded()
+        } else if snapshotChanged {
+            // Pure metadata change (favorite, rename, useCount, bpm/key): keep active animation
+            // and pooled layers intact, refreshing only sleeves whose artwork signature changed.
+            let scale = window?.backingScaleFactor ?? 2.0
+            let thumbPixels = Int(max(sleeveSide * scale, 320))
+            for (idx, node) in activeSleeves where next.sleeves.indices.contains(idx) {
+                let sleeve = next.sleeves[idx]
+                if node.boundArtSignature != Self.artSignature(for: sleeve) {
+                    bind(node: node, to: sleeve, pixelSize: thumbPixels)
+                }
+            }
+            layoutSceneLayers(animatedCrossfade: false)
         } else if pulledChanged {
             layoutSceneLayers(animatedCrossfade: false)
         }
@@ -282,13 +437,16 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         }
     }
 
-    func handleStepRequest(token: Int, delta: Double) {
+    func handleStepRequest(token: Int, cumulativeDelta: Double) {
         guard token != lastStepRequestToken else { return }
         lastStepRequestToken = token
-        guard !snapshot.sleeves.isEmpty else { return }
+        let delta = cumulativeDelta - consumedStepCumulativeDelta
+        consumedStepCumulativeDelta = cumulativeDelta
+        guard delta != 0, !snapshot.sleeves.isEmpty else { return }
         if reduceMotion {
             let step = delta > 0 ? max(1, Int(delta.rounded())) : min(-1, Int(delta.rounded()))
-            physics.snapImmediately(to: physics.roundedIndex + step, count: snapshot.sleeves.count)
+            let current = physics.clampedIndex(count: snapshot.sleeves.count)
+            physics.snapImmediately(to: current + step, count: snapshot.sleeves.count)
             layoutSceneLayers(animatedCrossfade: true)
             reportFocusIfNeeded()
         } else {
@@ -298,10 +456,20 @@ final class CrateBinNSView: NSView, NSDraggingSource {
     }
 
     private func reportFocusIfNeeded() {
-        guard let sleeve = snapshot.sleeve(at: physics.roundedIndex) else { return }
-        if lastReportedFocusID != sleeve.id {
-            lastReportedFocusID = sleeve.id
-            onFocusChanged?(sleeve.id)
+        let index = physics.clampedIndex(count: snapshot.sleeves.count)
+        guard let sleeve = snapshot.sleeve(at: index) else { return }
+        guard lastReportedFocusID != sleeve.id else { return }
+        lastReportedFocusID = sleeve.id
+        let sleeveID = sleeve.id
+        if isUpdatingFromSwiftUI {
+            // Never synchronously mutate @Observable SwiftUI state during makeNSView/updateNSView.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.lastReportedFocusID == sleeveID else { return }
+                self.onFocusChanged?(sleeveID)
+                NSAccessibility.post(element: self, notification: .valueChanged)
+            }
+        } else {
+            onFocusChanged?(sleeveID)
             NSAccessibility.post(element: self, notification: .valueChanged)
         }
     }
@@ -349,7 +517,7 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         behindZStep = floor(sleeveSide * 0.30)
     }
 
-    /// Subtle perspective trough silhouette with faint recessed floor ribs (no wood).
+    /// Subtle perspective trough silhouette (no wood).
     private func makeBinTroughPath() -> CGPath {
         let path = CGMutablePath()
         guard bounds.width > 120, bounds.height > 120 else { return path }
@@ -378,7 +546,7 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         }
 
         let focus = physics.position
-        let centerIdx = min(max(Int(focus.rounded()), 0), count - 1)
+        let centerIdx = physics.clampedIndex(count: count)
         let minIdx = max(0, centerIdx - CratePhysicsEngine.frontVisible)
         let maxIdx = min(count - 1, centerIdx + CratePhysicsEngine.behindVisible)
 
@@ -401,26 +569,30 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         let scale = window?.backingScaleFactor ?? 2.0
         let thumbPixels = Int(max(sleeveSide * scale, 320))
 
-        for idx in minIdx...maxIdx {
-            let sleeve = snapshot.sleeves[idx]
-            let node = acquireSleeveNode(for: idx, sleeve: sleeve, pixelSize: thumbPixels)
-            let isPulled = (pulledSleeveID == sleeve.id)
+        if minIdx <= maxIdx {
+            for idx in minIdx...maxIdx {
+                let sleeve = snapshot.sleeves[idx]
+                let node = acquireSleeveNode(for: idx, sleeve: sleeve, pixelSize: thumbPixels)
+                let isPulled = (pulledSleeveID == sleeve.id)
 
-            let dyn = reduceMotion ? (offset: Double(idx) - Double(centerIdx), tiltImpulse: 0.0) : physics.effectiveOffset(for: idx)
-            let offset = dyn.offset
-            let pose = computeSleevePose(offset: offset, tiltImpulse: dyn.tiltImpulse)
+                let dyn = reduceMotion
+                    ? (offset: Double(idx) - Double(centerIdx), tiltImpulse: 0.0)
+                    : physics.effectiveOffset(for: idx)
+                let offset = dyn.offset
+                let pose = computeSleevePose(offset: offset, tiltImpulse: dyn.tiltImpulse)
 
-            node.apply(
-                side: sleeveSide,
-                pose: pose,
-                isFront: abs(offset) < 0.35,
-                isPulled: isPulled,
-                isFavorite: sleeve.isFavorite,
-                sampleCount: sleeve.assets.count
-            )
+                node.apply(
+                    side: sleeveSide,
+                    pose: pose,
+                    isFront: abs(offset) < 0.35,
+                    isPulled: isPulled,
+                    isFavorite: sleeve.isFavorite,
+                    sampleCount: sleeve.assets.count
+                )
 
-            if let hit = projectHitRect(pose: pose, side: sleeveSide) {
-                sleeveHitRects.append((index: idx, rect: hit, offset: offset))
+                if let hit = projectHitRect(pose: pose, side: sleeveSide) {
+                    sleeveHitRects.append((index: idx, rect: hit, offset: offset))
+                }
             }
         }
 
@@ -445,18 +617,19 @@ final class CrateBinNSView: NSView, NSDraggingSource {
                 ? Double(divider.sleeveIndex) - focus + 0.14
                 : Double(divider.sleeveIndex) - focus - 0.44
             let pose = computeDividerPose(offset: offset)
-            node.apply(side: sleeveSide, pose: pose, tabSlot: divider.order % 3)
-            if let tabHit = projectDividerTabRect(pose: pose, side: sleeveSide, tabSlot: divider.order % 3) {
-                dividerHitRects.append((sleeveIndex: divider.sleeveIndex, rect: tabHit))
+            let slot = divider.order % 3
+            node.apply(side: sleeveSide, pose: pose, tabSlot: slot)
+            if let tabHit = projectDividerTabRect(pose: pose, side: sleeveSide, tabSlot: slot) {
+                dividerHitRects.append((sleeveIndex: divider.sleeveIndex, rect: tabHit, offset: offset))
             }
         }
 
         CATransaction.commit()
 
-        // Sort sleeve hit rects from frontmost (closest to 0 or flipped) to farthest so clicks hit visually top sleeve.
-        sleeveHitRects.sort { a, b in
-            abs(a.offset) < abs(b.offset)
-        }
+        // Sort front-to-back in 3D depth: negative offsets (flipped forward sleeves nearest viewer)
+        // hit first, then focused sleeve (0), then deeper sleeves (+1, +2...).
+        sleeveHitRects.sort { $0.offset < $1.offset }
+        dividerHitRects.sort { $0.offset < $1.offset }
     }
 
     private struct SleevePose {
@@ -468,6 +641,21 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         var sheenShift: CGFloat // -1...1 driving moving shrink-wrap highlight
         var opacity: Float
         var zOrder: CGFloat
+    }
+
+    private struct DividerTabGeometry {
+        let localX: CGFloat // relative to sleeve left edge (0...side)
+        let width: CGFloat
+        let height: CGFloat
+
+        static func compute(side: CGFloat, tabSlot: Int) -> DividerTabGeometry {
+            let tabH: CGFloat = 27
+            let tabW = floor(min(max(side * 0.34, 78), 112))
+            let margin = floor(side * 0.04)
+            let slots: [CGFloat] = [margin, floor((side - tabW) * 0.5), floor(side - tabW - margin)]
+            let normalizedSlot = ((tabSlot % 3) + 3) % 3
+            return DividerTabGeometry(localX: slots[normalizedSlot], width: tabW, height: tabH)
+        }
     }
 
     private func computeSleevePose(offset: Double, tiltImpulse: Double) -> SleevePose {
@@ -566,23 +754,40 @@ final class CrateBinNSView: NSView, NSDraggingSource {
 
     private func projectDividerTabRect(pose: SleevePose, side: CGFloat, tabSlot: Int) -> CGRect? {
         guard pose.opacity > 0.15 else { return nil }
-        let tabH: CGFloat = 24
-        let topWorldY = pose.y + (side + tabH) * cos(pose.tiltX)
-        let topZ = pose.z + (side + tabH) * sin(pose.tiltX)
+        let geo = DividerTabGeometry.compute(side: side, tabSlot: tabSlot)
+        let baseWorldY = pose.y + side * cos(pose.tiltX)
+        let baseZ = pose.z + side * sin(pose.tiltX)
+        let baseScale = eyeDistance / max(eyeDistance - baseZ, 80)
+
+        let topWorldY = pose.y + (side + geo.height) * cos(pose.tiltX)
+        let topZ = pose.z + (side + geo.height) * sin(pose.tiltX)
         let topScale = eyeDistance / max(eyeDistance - topZ, 80)
+
+        let tabBottomY = vanishingY + (baseWorldY - vanishingY) * baseScale
         let tabTopY = vanishingY + (topWorldY - vanishingY) * topScale
-        let tabW = min(max(side * 0.33, 74), 110) * topScale
-        let scaledTabH = max(tabH * topScale, 16)
-        let slots: [CGFloat] = [-0.46, -0.17, 0.13]
-        let leftX = pose.x + side * slots[tabSlot % 3] * topScale
-        return CGRect(x: leftX, y: tabTopY - scaledTabH - 2, width: tabW, height: scaledTabH + 4)
+        let midScale = (baseScale + topScale) * 0.5
+        let leftX = pose.x + (geo.localX - side * 0.5) * midScale
+        let width = geo.width * midScale
+        let minY = min(tabBottomY, tabTopY)
+        let height = max(abs(tabTopY - tabBottomY), 16)
+        return CGRect(x: leftX, y: minY - 2, width: width, height: height + 4)
     }
 
     // MARK: Layer Pooling
 
+    private static func artSignature(for sleeve: RecordSleeve) -> String {
+        if let url = sleeve.coverURL {
+            return "cover:\(url.lastPathComponent)"
+        }
+        let bpm = sleeve.assets.first?.bpm.flatMap { ($0.isFinite && $0 > 0) ? String(format: "%.1f", $0) : nil } ?? "-"
+        let key = sleeve.assets.first?.key?.camelot ?? "-"
+        return "gen:\(sleeve.source.title)|\(sleeve.assets.count)|\(bpm)|\(key)"
+    }
+
     private func acquireSleeveNode(for index: Int, sleeve: RecordSleeve, pixelSize: Int) -> SleeveLayerNode {
         if let existing = activeSleeves[index] {
-            if existing.boundSleeveID != sleeve.id {
+            let sig = Self.artSignature(for: sleeve)
+            if existing.boundSleeveID != sleeve.id || existing.boundArtSignature != sig {
                 bind(node: existing, to: sleeve, pixelSize: pixelSize)
             }
             return existing
@@ -595,17 +800,26 @@ final class CrateBinNSView: NSView, NSDraggingSource {
     }
 
     private func bind(node: SleeveLayerNode, to sleeve: RecordSleeve, pixelSize: Int) {
+        let sig = Self.artSignature(for: sleeve)
+        let idChanged = node.boundSleeveID != sleeve.id
         node.boundSleeveID = sleeve.id
-        let variant = Int(CrateHash.fnv1a(sleeve.id) % UInt64(max(SleeveDetailTextures.wearVariants.count, 1)))
-        node.setWearVariant(variant)
+        node.boundArtSignature = sig
+        if idChanged {
+            let variant = Int(CrateHash.fnv1a(sleeve.id) % UInt64(max(SleeveDetailTextures.wearVariants.count, 1)))
+            node.setWearVariant(variant)
+        }
 
         if let cached = SleeveArtworkStore.shared.cachedArt(for: sleeve, pixelSize: pixelSize) {
             node.setArtwork(cached.image)
         } else {
-            node.setArtwork(nil)
+            if idChanged {
+                node.setArtwork(nil)
+            }
             let targetID = sleeve.id
             SleeveArtworkStore.shared.loadArt(for: sleeve, pixelSize: pixelSize) { [weak self, weak node] art in
-                guard self != nil, let node, node.boundSleeveID == targetID else { return }
+                guard self != nil, let node,
+                      node.boundSleeveID == targetID,
+                      node.boundArtSignature == sig else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 node.setArtwork(art.image)
@@ -641,6 +855,34 @@ final class CrateBinNSView: NSView, NSDraggingSource {
 
     // MARK: Mouse, Scroll & Trackpad
 
+    private func inputDeltaTime(for event: NSEvent) -> Double {
+        let now = event.timestamp
+        defer { lastInputEventTimestamp = now }
+        guard let prev = lastInputEventTimestamp else { return 1.0 / 60.0 }
+        let dt = now - prev
+        guard dt > 0, dt < 0.25 else { return 1.0 / 60.0 }
+        return min(max(dt, 1.0 / 240.0), 1.0 / 20.0)
+    }
+
+    private func applyReduceMotionDelta(_ deltaSleeves: Double, haptic: Bool) {
+        reduceMotionAccumulator += deltaSleeves
+        let wholeSteps = reduceMotionAccumulator >= 0
+            ? Int(floor(reduceMotionAccumulator))
+            : Int(ceil(reduceMotionAccumulator))
+        guard wholeSteps != 0 else { return }
+        reduceMotionAccumulator -= Double(wholeSteps)
+        let current = physics.clampedIndex(count: snapshot.sleeves.count)
+        let next = min(max(current + wholeSteps, 0), max(snapshot.sleeves.count - 1, 0))
+        if next != current {
+            physics.snapImmediately(to: next, count: snapshot.sleeves.count)
+            layoutSceneLayers(animatedCrossfade: true)
+            reportFocusIfNeeded()
+            if haptic {
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            }
+        }
+    }
+
     override func scrollWheel(with event: NSEvent) {
         guard !snapshot.sleeves.isEmpty else { return super.scrollWheel(with: event) }
         window?.makeFirstResponder(self)
@@ -659,31 +901,44 @@ final class CrateBinNSView: NSView, NSDraggingSource {
             didUseTrackpadThisGesture = true
             switch event.phase {
             case .began:
-                physics.beginInteraction()
+                reduceMotionAccumulator = 0
+                lastInputEventTimestamp = event.timestamp
+                if !reduceMotion {
+                    physics.beginInteraction()
+                }
             case .changed:
-                if !physics.isInteracting { physics.beginInteraction() }
                 // ~78 pt of trackpad sweep flips one record sleeve.
                 let sensitivity = max(sleeveSide * 0.30, 68.0)
+                let deltaSleeves = Double(delta / sensitivity)
                 if reduceMotion {
-                    if abs(delta) > 12 {
-                        let dir = delta > 0 ? 1 : -1
-                        physics.snapImmediately(to: physics.roundedIndex + dir, count: snapshot.sleeves.count)
-                        layoutSceneLayers(animatedCrossfade: true)
-                        reportFocusIfNeeded()
-                    }
+                    applyReduceMotionDelta(deltaSleeves, haptic: true)
                 } else {
-                    physics.applyDirectDelta(Double(delta / sensitivity), count: snapshot.sleeves.count)
+                    if !physics.isInteracting { physics.beginInteraction() }
+                    let dt = inputDeltaTime(for: event)
+                    physics.applyDirectDelta(deltaSleeves, count: snapshot.sleeves.count, dtEstimate: dt)
                     wakeDisplayLink()
                 }
             case .ended, .cancelled:
-                physics.endInteraction(count: snapshot.sleeves.count)
-                wakeDisplayLink()
+                reduceMotionAccumulator = 0
+                lastInputEventTimestamp = nil
+                if !reduceMotion {
+                    physics.endInteraction(count: snapshot.sleeves.count)
+                    wakeDisplayLink()
+                } else {
+                    didUseTrackpadThisGesture = false
+                }
             default:
                 if abs(delta) > 0.1 {
                     let sensitivity = max(sleeveSide * 0.30, 68.0)
-                    physics.applyDirectDelta(Double(delta / sensitivity), count: snapshot.sleeves.count)
-                    physics.endInteraction(count: snapshot.sleeves.count)
-                    wakeDisplayLink()
+                    let deltaSleeves = Double(delta / sensitivity)
+                    if reduceMotion {
+                        applyReduceMotionDelta(deltaSleeves, haptic: true)
+                    } else {
+                        let dt = inputDeltaTime(for: event)
+                        physics.applyDirectDelta(deltaSleeves, count: snapshot.sleeves.count, dtEstimate: dt)
+                        physics.endInteraction(count: snapshot.sleeves.count)
+                        wakeDisplayLink()
+                    }
                 }
             }
         } else {
@@ -692,7 +947,8 @@ final class CrateBinNSView: NSView, NSDraggingSource {
             didUseTrackpadThisGesture = false
             let step: Double = delta > 0 ? 1 : -1
             if reduceMotion {
-                physics.snapImmediately(to: physics.roundedIndex + Int(step), count: snapshot.sleeves.count)
+                let current = physics.clampedIndex(count: snapshot.sleeves.count)
+                physics.snapImmediately(to: current + Int(step), count: snapshot.sleeves.count)
                 layoutSceneLayers(animatedCrossfade: true)
                 reportFocusIfNeeded()
             } else {
@@ -706,6 +962,8 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         dragMode = .none
+        reduceMotionAccumulator = 0
+        lastInputEventTimestamp = event.timestamp
 
         // 1. Check divider tabs first (they stick up cleanly above the sleeves).
         for hit in dividerHitRects where hit.rect.contains(point) {
@@ -732,7 +990,9 @@ final class CrateBinNSView: NSView, NSDraggingSource {
 
         // 3. Background bin drag scrubs the crate.
         dragMode = .scrubbingCrate(lastPoint: point)
-        physics.beginInteraction()
+        if !reduceMotion {
+            physics.beginInteraction()
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -746,12 +1006,13 @@ final class CrateBinNSView: NSView, NSDraggingSource {
             guard let sleeve = snapshot.sleeve(at: index),
                   let asset = sleeve.assets.first else {
                 dragMode = .scrubbingCrate(lastPoint: point)
-                physics.beginInteraction()
+                lastInputEventTimestamp = event.timestamp
+                if !reduceMotion { physics.beginInteraction() }
                 return
             }
             dragMode = .none
             CrateDragCoordinator.isInternalDragActive = true
-            let thumb = SleeveArtworkStore.shared.cachedArt(for: sleeve, pixelSize: Int(sleeveSide * 2))?.image
+            let thumb = SleeveArtworkStore.shared.cachedArtAnySize(for: sleeve)?.image
             let dragItem = CrateDragFactory.makeDraggingItem(
                 asset: asset,
                 session: session,
@@ -762,7 +1023,9 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         case .pendingOtherClick(let downPoint, _):
             guard hypot(point.x - downPoint.x, point.y - downPoint.y) >= 6 else { return }
             dragMode = .scrubbingCrate(lastPoint: point)
-            physics.beginInteraction()
+            reduceMotionAccumulator = 0
+            lastInputEventTimestamp = event.timestamp
+            if !reduceMotion { physics.beginInteraction() }
         case .scrubbingCrate(let lastPoint):
             // In native bottom-up coordinates, dragging downward (dy < 0) flips forward into the crate.
             let dy = lastPoint.y - point.y
@@ -770,13 +1033,23 @@ final class CrateBinNSView: NSView, NSDraggingSource {
             let primary = abs(dy) >= abs(dx) ? dy : -dx
             dragMode = .scrubbingCrate(lastPoint: point)
             let sensitivity = max(sleeveSide * 0.32, 72.0)
-            physics.applyDirectDelta(Double(primary / sensitivity), count: snapshot.sleeves.count)
-            wakeDisplayLink()
+            let deltaSleeves = Double(primary / sensitivity)
+            if reduceMotion {
+                applyReduceMotionDelta(deltaSleeves, haptic: false)
+            } else {
+                let dt = inputDeltaTime(for: event)
+                physics.applyDirectDelta(deltaSleeves, count: snapshot.sleeves.count, dtEstimate: dt)
+                wakeDisplayLink()
+            }
         }
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { dragMode = .none }
+        defer {
+            dragMode = .none
+            reduceMotionAccumulator = 0
+            lastInputEventTimestamp = nil
+        }
         switch dragMode {
         case .none:
             break
@@ -797,47 +1070,16 @@ final class CrateBinNSView: NSView, NSDraggingSource {
                 wakeDisplayLink()
             }
         case .scrubbingCrate:
-            physics.endInteraction(count: snapshot.sleeves.count)
-            wakeDisplayLink()
+            if !reduceMotion {
+                physics.endInteraction(count: snapshot.sleeves.count)
+                wakeDisplayLink()
+            }
         }
     }
 
-    // MARK: Keyboard
-
-    override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case 123: // Left arrow -> previous sleeve
-            stepKeyboard(-1)
-        case 124: // Right arrow -> next sleeve
-            stepKeyboard(1)
-        case 126: // Up arrow -> deeper into crate (or previous row when pulled)
-            if pulledSleeveID != nil {
-                onArrowVertical?(-1)
-            } else {
-                stepKeyboard(1)
-            }
-        case 125: // Down arrow -> toward viewer (or next row when pulled)
-            if pulledSleeveID != nil {
-                onArrowVertical?(1)
-            } else {
-                stepKeyboard(-1)
-            }
-        case 36, 76: // Return / Enter -> pull current sleeve
-            if let sleeve = snapshot.sleeve(at: physics.roundedIndex) {
-                onPullSleeve?(sleeve.id)
-            }
-        case 53: // Escape -> return pulled record
-            if pulledSleeveID != nil {
-                onReturnPulled?()
-            }
-        default:
-            super.keyDown(with: event)
-        }
-    }
-
-    private func stepKeyboard(_ delta: Int) {
+    private func stepAccessibility(_ delta: Int) {
         guard !snapshot.sleeves.isEmpty else { return }
-        let base = physics.targetIndex ?? physics.roundedIndex
+        let base = physics.targetIndex ?? physics.clampedIndex(count: snapshot.sleeves.count)
         let next = min(max(base + delta, 0), snapshot.sleeves.count - 1)
         if reduceMotion {
             physics.snapImmediately(to: next, count: snapshot.sleeves.count)
@@ -866,11 +1108,12 @@ final class CrateBinNSView: NSView, NSDraggingSource {
     override func accessibilityLabel() -> String? { String(localized: "唱片箱") }
 
     override func accessibilityValue() -> Any? {
-        guard let sleeve = snapshot.sleeve(at: physics.roundedIndex) else {
+        let idx = physics.clampedIndex(count: snapshot.sleeves.count)
+        guard let sleeve = snapshot.sleeve(at: idx) else {
             return String(localized: "空唱片箱")
         }
         let artist = sleeve.source.artist
-        let indexDesc = "\(physics.roundedIndex + 1) / \(snapshot.sleeves.count)"
+        let indexDesc = "\(idx + 1) / \(snapshot.sleeves.count)"
         if artist.isEmpty {
             return "\(sleeve.source.title)，\(indexDesc)"
         }
@@ -878,17 +1121,18 @@ final class CrateBinNSView: NSView, NSDraggingSource {
     }
 
     override func accessibilityPerformIncrement() -> Bool {
-        stepKeyboard(1)
+        stepAccessibility(1)
         return true
     }
 
     override func accessibilityPerformDecrement() -> Bool {
-        stepKeyboard(-1)
+        stepAccessibility(-1)
         return true
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let sleeve = snapshot.sleeve(at: physics.roundedIndex) else { return false }
+        let idx = physics.clampedIndex(count: snapshot.sleeves.count)
+        guard let sleeve = snapshot.sleeve(at: idx) else { return false }
         if pulledSleeveID == sleeve.id {
             onReturnPulled?()
         } else {
@@ -914,6 +1158,7 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         private let pulledSlotOutline = CAShapeLayer()
 
         var boundSleeveID: String?
+        var boundArtSignature: String?
         private let thickness: CGFloat = 6.5
 
         init() {
@@ -1117,8 +1362,8 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         }
 
         func apply(side: CGFloat, pose: SleevePose, tabSlot: Int) {
-            let tabH: CGFloat = 27
-            let totalH = side + tabH
+            let geo = DividerTabGeometry.compute(side: side, tabSlot: tabSlot)
+            let totalH = side + geo.height
             root.bounds = CGRect(x: 0, y: 0, width: side, height: totalH)
             root.position = CGPoint(x: pose.x, y: pose.y)
             root.opacity = pose.opacity
@@ -1130,16 +1375,13 @@ final class CrateBinNSView: NSView, NSDraggingSource {
 
             bodyLayer.frame = CGRect(x: 0, y: 0, width: side, height: side + 2)
 
-            let tabW = floor(min(max(side * 0.34, 78), 112))
-            let slots: [CGFloat] = [floor(side * 0.04), floor((side - tabW) * 0.5), floor(side - tabW - side * 0.04)]
-            let tabX = slots[tabSlot % 3]
-            tabLayer.frame = CGRect(x: tabX, y: side, width: tabW, height: tabH)
+            tabLayer.frame = CGRect(x: geo.localX, y: side, width: geo.width, height: geo.height)
             shadeLayer.frame = tabLayer.bounds
             shadeLayer.opacity = pose.shade
 
-            if abs(tabW - currentWidth) > 0.5 {
-                currentWidth = tabW
-                tabLayer.contents = Self.renderTabImage(title: currentTitle, width: tabW, height: tabH)
+            if abs(geo.width - currentWidth) > 0.5 {
+                currentWidth = geo.width
+                tabLayer.contents = Self.renderTabImage(title: currentTitle, width: geo.width, height: geo.height)
             }
         }
 
@@ -1181,24 +1423,16 @@ final class CrateBinNSView: NSView, NSDraggingSource {
             ctx.setFillColor(CGColor(srgbRed: 0.86, green: 0.54, blue: 0.25, alpha: 1))
             ctx.fill(CGRect(x: 0, y: height - 3, width: width, height: 3))
 
-            // Subtle handwritten-feel bold ink title.
-            let style = NSMutableParagraphStyle()
-            style.alignment = .center
-            style.lineBreakMode = .byTruncatingTail
-            let font = NSFont(name: "Noteworthy-Bold", size: 12.5)
-                ?? NSFont.systemFont(ofSize: 12, weight: .semibold)
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: NSColor(hex: 0x1A1715),
-                .paragraphStyle: style,
-            ]
-            let attr = NSAttributedString(string: title, attributes: attrs)
-            let textSize = attr.size()
-            let textY = floor((height - 3 - textSize.height) * 0.5)
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-            attr.draw(in: CGRect(x: 6, y: textY, width: width - 12, height: textSize.height + 2))
-            NSGraphicsContext.restoreGraphicsState()
+            // Handwritten-feel bold ink title rendered with Core Text.
+            CoreTextCanvas.draw(
+                title,
+                in: ctx,
+                rect: CGRect(x: 6, y: 1, width: width - 12, height: height - 5),
+                font: CoreTextCanvas.font(.handwritten, size: 12.5),
+                color: CGColor(srgbRed: 0.10, green: 0.09, blue: 0.08, alpha: 0.96),
+                alignment: .center,
+                truncation: .end
+            )
 
             ctx.restoreGState()
 

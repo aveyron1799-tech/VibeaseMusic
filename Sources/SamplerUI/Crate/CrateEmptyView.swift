@@ -45,15 +45,17 @@ struct CrateEmptyView: View {
             ))
             context.stroke(trough, with: .color(Color.white.opacity(0.11)), lineWidth: 1)
 
-            // Subtle floor guide ribs showing empty record slots.
+            // Subtle floor guide ribs showing empty record slots (1 px integer-aligned fills).
             for slot in 1...4 {
                 let frac = CGFloat(slot) / 5.0
                 let y = floor(topY + (botY - topY) * frac)
                 let halfW = (topW + (botW - topW) * frac) * 0.44
-                var rib = Path()
-                rib.move(to: CGPoint(x: floor(cx - halfW), y: y))
-                rib.addLine(to: CGPoint(x: floor(cx + halfW), y: y))
-                context.stroke(rib, with: .color(Color.white.opacity(0.075)), lineWidth: 1)
+                let x0 = floor(cx - halfW)
+                let x1 = ceil(cx + halfW)
+                context.fill(
+                    Path(CGRect(x: x0, y: y, width: max(x1 - x0, 1), height: 1)),
+                    with: .color(Color.white.opacity(0.075))
+                )
             }
 
             // Single matte divider card standing ready in the empty bin.

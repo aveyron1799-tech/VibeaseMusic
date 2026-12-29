@@ -1,5 +1,5 @@
-import AppKit
 import CoreGraphics
+import CoreText
 import Foundation
 import ImageIO
 import SamplerCore
@@ -34,17 +34,20 @@ final class SleeveArtworkStore {
         cache.object(forKey: cacheKey(sleeve: sleeve, pixelSize: pixelSize) as NSString)?.art
     }
 
-    func loadArt(for sleeve: RecordSleeve, pixelSize: Int, completion: @escaping @MainActor (ResolvedSleeveArt) -> Void) {
-        let key = cacheKey(sleeve: sleeve, pixelSize: pixelSize)
+    /// Returns any already-decoded bucket (preferring 640 then 384) so 1x and Retina
+    /// drag previews and miniature rows never fall back to blank placeholders.
+    func cachedArtAnySize(for sleeve: RecordSleeve) -> ResolvedSleeveArt? {
+        cachedArt(for: sleeve, pixelSize: 640) ?? cachedArt(for: sleeve, pixelSize: 384)
+    }
+
+    func art(for sleeve: RecordSleeve, pixelSize: Int) async -> ResolvedSleeveArt? {
+        let bucket = Self.bucketSize(for: pixelSize)
+        let key = cacheKey(sleeve: sleeve, bucket: bucket)
         if let hit = cache.object(forKey: key as NSString) {
-            completion(hit.art)
-            return
+            return hit.art
         }
         if let existing = inFlight[key] {
-            Task { @MainActor in
-                if let art = await existing.value { completion(art) }
-            }
-            return
+            return await existing.value
         }
         let coverURL = sleeve.coverURL
         let source = sleeve.source
@@ -52,33 +55,59 @@ final class SleeveArtworkStore {
         let primaryKey = sleeve.assets.first?.key
         let assetCount = sleeve.assets.count
         let task = Task.detached(priority: .userInitiated) { () -> ResolvedSleeveArt? in
-            if let coverURL, let cgImage = Self.loadThumbnail(url: coverURL, maxPixelSize: pixelSize) {
+            if let coverURL, let cgImage = Self.loadThumbnail(url: coverURL, maxPixelSize: bucket) {
                 let dominant = Self.extractDominantColor(from: cgImage)
                 return ResolvedSleeveArt(image: cgImage, dominantColor: dominant)
             }
             return ArtlessSleeveRenderer.render(
                 source: source,
-                pixelSize: pixelSize,
+                pixelSize: bucket,
                 bpm: primaryBPM,
                 key: primaryKey,
                 sampleCount: assetCount
             )
         }
         inFlight[key] = task
-        Task { @MainActor in
-            let result = await task.value
+        let result = await task.value
+        if inFlight[key] == task {
             inFlight[key] = nil
-            guard let result else { return }
+        }
+        if let result {
             let cost = result.image.width * result.image.height * 4
             cache.setObject(Box(result), forKey: key as NSString, cost: cost)
-            completion(result)
+        }
+        return result
+    }
+
+    func loadArt(for sleeve: RecordSleeve, pixelSize: Int, completion: @escaping @MainActor (ResolvedSleeveArt) -> Void) {
+        let bucket = Self.bucketSize(for: pixelSize)
+        let key = cacheKey(sleeve: sleeve, bucket: bucket)
+        if let hit = cache.object(forKey: key as NSString) {
+            completion(hit.art)
+            return
+        }
+        Task { @MainActor in
+            if let resolved = await self.art(for: sleeve, pixelSize: bucket) {
+                completion(resolved)
+            }
         }
     }
 
+    private static func bucketSize(for pixelSize: Int) -> Int {
+        pixelSize <= 384 ? 384 : 640
+    }
+
     private func cacheKey(sleeve: RecordSleeve, pixelSize: Int) -> String {
-        let bucket = pixelSize <= 384 ? 384 : 640
-        let urlPart = sleeve.coverURL?.lastPathComponent ?? "generated"
-        return "\(sleeve.id)|\(urlPart)|\(bucket)"
+        cacheKey(sleeve: sleeve, bucket: Self.bucketSize(for: pixelSize))
+    }
+
+    private func cacheKey(sleeve: RecordSleeve, bucket: Int) -> String {
+        if let coverURL = sleeve.coverURL {
+            return "\(sleeve.id)|cover:\(coverURL.lastPathComponent)|\(bucket)"
+        }
+        let bpmPart = sleeve.assets.first?.bpm.flatMap { ($0.isFinite && $0 > 0) ? String(format: "%.1f", $0) : nil } ?? "-"
+        let keyPart = sleeve.assets.first?.key?.camelot ?? "-"
+        return "\(sleeve.id)|gen:\(sleeve.assets.count):\(bpmPart):\(keyPart)|\(bucket)"
     }
 
     private nonisolated static func loadThumbnail(url: URL, maxPixelSize: Int) -> CGImage? {
@@ -165,6 +194,239 @@ final class SleeveArtworkStore {
             }
         }
         return CGColor(srgbRed: bestR, green: bestG, blue: bestB, alpha: 1)
+    }
+}
+
+/// Thread-safe Core Text text drawing for off-main bitmap rendering (sleeves, vinyl labels, divider tabs).
+enum CoreTextCanvas {
+    enum FontKind {
+        case systemMedium
+        case systemSemibold
+        case systemBold
+        case monoMedium
+        case monoSemibold
+        case monoBold
+        case handwritten
+    }
+
+    enum Alignment {
+        case left
+        case center
+        case right
+    }
+
+    nonisolated static func font(_ kind: FontKind, size: CGFloat) -> CTFont {
+        switch kind {
+        case .systemMedium:
+            return systemFont(size: size, weight: 0.23)
+        case .systemSemibold:
+            return systemFont(size: size, weight: 0.30)
+        case .systemBold:
+            return systemFont(size: size, weight: 0.40)
+        case .monoMedium:
+            return firstAvailableFont(["SFMono-Medium", "Menlo-Regular", "Courier"], size: size)
+                ?? CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)
+                ?? CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
+        case .monoSemibold:
+            return firstAvailableFont(["SFMono-Semibold", "Menlo-Bold", "Courier-Bold"], size: size)
+                ?? CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)
+                ?? CTFontCreateWithName("Menlo-Bold" as CFString, size, nil)
+        case .monoBold:
+            return firstAvailableFont(["SFMono-Bold", "Menlo-Bold", "Courier-Bold"], size: size)
+                ?? CTFontCreateUIFontForLanguage(.userFixedPitch, size, nil)
+                ?? CTFontCreateWithName("Menlo-Bold" as CFString, size, nil)
+        case .handwritten:
+            if let chosen = firstAvailableFont(["Noteworthy-Bold", "BradleyHandITCTT-Bold", "MarkerFelt-Thin"], size: size) {
+                return chosen
+            }
+            let base = systemFont(size: size, weight: 0.23)
+            return CTFontCreateCopyWithSymbolicTraits(base, size, nil, .traitItalic, .traitItalic) ?? base
+        }
+    }
+
+    nonisolated static func draw(
+        _ string: String,
+        in ctx: CGContext,
+        rect: CGRect,
+        font: CTFont,
+        color: CGColor,
+        alignment: Alignment,
+        maxLines: Int = 1,
+        truncation: CTLineTruncationType = .middle
+    ) {
+        guard !string.isEmpty, rect.width > 1, rect.height > 1 else { return }
+
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        ctx.textMatrix = .identity
+
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: color,
+        ]
+
+        if maxLines <= 1 {
+            let line = makeSingleLine(string, attrs: attrs, maxWidth: rect.width, truncation: truncation)
+            drawSingleLine(line, in: ctx, rect: rect, alignment: alignment)
+        } else {
+            drawMultiline(string, attrs: attrs, in: ctx, rect: rect, alignment: alignment, maxLines: maxLines)
+        }
+
+        ctx.restoreGState()
+    }
+
+    private nonisolated static func makeSingleLine(
+        _ string: String,
+        attrs: [CFString: Any],
+        maxWidth: CGFloat,
+        truncation: CTLineTruncationType
+    ) -> CTLine {
+        let attrString = CFAttributedStringCreate(nil, string as CFString, attrs as CFDictionary)!
+        let rawLine = CTLineCreateWithAttributedString(attrString)
+        let width = CGFloat(CTLineGetTypographicBounds(rawLine, nil, nil, nil))
+        guard width > maxWidth else { return rawLine }
+        let tokenAttr = CFAttributedStringCreate(nil, "…" as CFString, attrs as CFDictionary)!
+        let tokenLine = CTLineCreateWithAttributedString(tokenAttr)
+        return CTLineCreateTruncatedLine(rawLine, Double(maxWidth), truncation, tokenLine) ?? rawLine
+    }
+
+    private nonisolated static func drawSingleLine(
+        _ line: CTLine,
+        in ctx: CGContext,
+        rect: CGRect,
+        alignment: Alignment
+    ) {
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let x: CGFloat
+        switch alignment {
+        case .left: x = rect.minX
+        case .center: x = rect.minX + (rect.width - width) * 0.5
+        case .right: x = rect.maxX - width
+        }
+        let baselineY = rect.midY - (ascent - descent) * 0.5
+        ctx.textPosition = CGPoint(x: x, y: baselineY)
+        CTLineDraw(line, ctx)
+    }
+
+    private nonisolated static func drawMultiline(
+        _ string: String,
+        attrs: [CFString: Any],
+        in ctx: CGContext,
+        rect: CGRect,
+        alignment: Alignment,
+        maxLines: Int
+    ) {
+        var ctAlign: CTTextAlignment = switch alignment {
+        case .left: .left
+        case .center: .center
+        case .right: .right
+        }
+        var lineBreak: CTLineBreakMode = .byWordWrapping
+        let paragraph = withUnsafePointer(to: &ctAlign) { alignPtr in
+            withUnsafePointer(to: &lineBreak) { breakPtr in
+                var settings = [
+                    CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignPtr),
+                    CTParagraphStyleSetting(spec: .lineBreakMode, valueSize: MemoryLayout<CTLineBreakMode>.size, value: breakPtr),
+                ]
+                return CTParagraphStyleCreate(&settings, settings.count)
+            }
+        }
+
+        var fullAttrs = attrs
+        fullAttrs[kCTParagraphStyleAttributeName] = paragraph
+        let fullAttrStr = CFAttributedStringCreate(nil, string as CFString, fullAttrs as CFDictionary)!
+        let totalLength = CFAttributedStringGetLength(fullAttrStr)
+        let framesetter = CTFramesetterCreateWithAttributedString(fullAttrStr)
+
+        // Layout inside a generously tall rect so CTFramesetter can compute all candidate lines,
+        // then render up to `maxLines` centered vertically inside `rect`.
+        let layoutHeight = max(rect.height * 4, 256)
+        let layoutPath = CGPath(rect: CGRect(x: 0, y: 0, width: rect.width, height: layoutHeight), transform: nil)
+        let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), layoutPath, nil)
+        let cfLines = CTFrameGetLines(frame)
+        let lineCount = CFArrayGetCount(cfLines)
+        guard lineCount > 0 else { return }
+
+        let visibleCount = min(lineCount, maxLines)
+        var renderLines: [CTLine] = []
+        renderLines.reserveCapacity(visibleCount)
+
+        for idx in 0..<visibleCount {
+            let line = unsafeBitCast(CFArrayGetValueAtIndex(cfLines, idx), to: CTLine.self)
+            let range = CTLineGetStringRange(line)
+            let isLastVisible = (idx == visibleCount - 1)
+            let hasOverflow = (range.location + range.length) < totalLength
+            if isLastVisible && hasOverflow {
+                let tailRange = CFRange(location: range.location, length: totalLength - range.location)
+                let tailAttr = CFAttributedStringCreateWithSubstring(nil, fullAttrStr, tailRange)!
+                let tailLine = CTLineCreateWithAttributedString(tailAttr)
+                let tokenAttr = CFAttributedStringCreate(nil, "…" as CFString, attrs as CFDictionary)!
+                let tokenLine = CTLineCreateWithAttributedString(tokenAttr)
+                renderLines.append(CTLineCreateTruncatedLine(tailLine, Double(rect.width), .end, tokenLine) ?? line)
+            } else {
+                renderLines.append(line)
+            }
+        }
+
+        struct MeasuredLine {
+            let line: CTLine
+            let width: CGFloat
+            let ascent: CGFloat
+            let descent: CGFloat
+            let leading: CGFloat
+        }
+
+        var measured: [MeasuredLine] = []
+        measured.reserveCapacity(renderLines.count)
+        for line in renderLines {
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+            measured.append(MeasuredLine(line: line, width: width, ascent: ascent, descent: descent, leading: max(leading, 1.5)))
+        }
+
+        let totalHeight = measured.enumerated().reduce(CGFloat(0)) { sum, pair in
+            let item = pair.element
+            let gap = pair.offset == measured.count - 1 ? 0 : item.leading
+            return sum + item.ascent + item.descent + gap
+        }
+        var cursorTopY = rect.midY + totalHeight * 0.5
+
+        for item in measured {
+            let baselineY = cursorTopY - item.ascent
+            let x: CGFloat
+            switch alignment {
+            case .left: x = rect.minX
+            case .center: x = rect.minX + (rect.width - item.width) * 0.5
+            case .right: x = rect.maxX - item.width
+            }
+            ctx.textPosition = CGPoint(x: x, y: baselineY)
+            CTLineDraw(item.line, ctx)
+            cursorTopY = baselineY - item.descent - item.leading
+        }
+    }
+
+    private nonisolated static func systemFont(size: CGFloat, weight: CGFloat) -> CTFont {
+        let base = CTFontCreateUIFontForLanguage(.system, size, nil)
+            ?? CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
+        let baseDesc = CTFontCopyFontDescriptor(base)
+        let traits: [CFString: Any] = [kCTFontWeightTrait: weight]
+        let desc = CTFontDescriptorCreateCopyWithAttributes(baseDesc, [kCTFontTraitsAttribute: traits] as CFDictionary)
+        return CTFontCreateWithFontDescriptor(desc, size, nil)
+    }
+
+    private nonisolated static func firstAvailableFont(_ names: [String], size: CGFloat) -> CTFont? {
+        for name in names {
+            let desc = CTFontDescriptorCreateWithNameAndSize(name as CFString, size)
+            if let matched = CTFontDescriptorCreateMatchingFontDescriptor(desc, nil) {
+                return CTFontCreateWithFontDescriptor(matched, size, nil)
+            }
+        }
+        return nil
     }
 }
 
@@ -285,8 +547,8 @@ enum ArtlessSleeveRenderer {
             (0.17, 0.36, 0.27), // studio green
         ]
         let ink = stampInks[Int((seed >> 8) % UInt64(stampInks.count))]
-        let stampColor = NSColor(srgbRed: ink.0, green: ink.1, blue: ink.2, alpha: 0.88)
-        let secondaryInk = NSColor(srgbRed: ink.0, green: ink.1, blue: ink.2, alpha: 0.62)
+        let stampColor = CGColor(srgbRed: ink.0, green: ink.1, blue: ink.2, alpha: 0.88)
+        let secondaryInk = CGColor(srgbRed: ink.0, green: ink.1, blue: ink.2, alpha: 0.62)
 
         // Slightly tilted hand-stamped typography & deterministic stamp emblem.
         let tilt = CGFloat((CrateHash.unit(seed, salt: 3) - 0.5) * 0.14)
@@ -296,8 +558,8 @@ enum ArtlessSleeveRenderer {
 
         // Deterministic geometric registration mark at top of white label.
         let motif = Int((seed >> 16) % 4)
-        ctx.setStrokeColor(stampColor.cgColor)
-        ctx.setFillColor(stampColor.cgColor)
+        ctx.setStrokeColor(stampColor)
+        ctx.setFillColor(stampColor)
         ctx.setLineWidth(max(1.2, size * 0.0045))
         switch motif {
         case 0:
@@ -312,7 +574,7 @@ enum ArtlessSleeveRenderer {
                 ctx.fill(CGRect(x: -w / 2, y: y, width: w, height: max(1.5, size * 0.006)))
             }
         case 2:
-            // Dotted/concentric stamp seal on top right of label.
+            // Dotted/concentric stamp seal on top of label.
             let sealCenter = CGPoint(x: 0, y: labelRadius * 0.46)
             ctx.addArc(center: sealCenter, radius: labelRadius * 0.16, startAngle: 0, endAngle: .pi * 2, clockwise: false)
             ctx.strokePath()
@@ -327,34 +589,36 @@ enum ArtlessSleeveRenderer {
         // Stamped catalog code & title on the label.
         let catalog = CrateHash.catalogCode(for: source)
         let displayName = cleanDisplayName(source.title)
-        drawText(
+        CoreTextCanvas.draw(
             catalog,
             in: ctx,
-            rect: CGRect(x: -labelRadius * 0.75, y: labelRadius * 0.34, width: labelRadius * 1.5, height: labelRadius * 0.24),
-            font: NSFont.monospacedSystemFont(ofSize: size * 0.032, weight: .bold),
+            rect: CGRect(x: -labelRadius * 0.75, y: labelRadius * 0.32, width: labelRadius * 1.5, height: labelRadius * 0.24),
+            font: CoreTextCanvas.font(.monoBold, size: size * 0.032),
             color: stampColor,
-            alignment: .center
+            alignment: .center,
+            truncation: .end
         )
-        drawText(
+        CoreTextCanvas.draw(
             displayName,
             in: ctx,
             rect: CGRect(x: -labelRadius * 0.80, y: -labelRadius * 0.54, width: labelRadius * 1.60, height: labelRadius * 0.38),
-            font: NSFont.monospacedSystemFont(ofSize: size * 0.034, weight: .semibold),
+            font: CoreTextCanvas.font(.monoSemibold, size: size * 0.034),
             color: stampColor,
             alignment: .center,
             maxLines: 2
         )
         var metaParts: [String] = []
-        if let bpm { metaParts.append("\(Int(bpm.rounded())) BPM") }
+        if let bpm, bpm.isFinite, bpm > 0 { metaParts.append("\(Int(bpm.rounded())) BPM") }
         if let key { metaParts.append(key.camelot) }
         if metaParts.isEmpty { metaParts.append("45 / 33 RPM") }
-        drawText(
+        CoreTextCanvas.draw(
             metaParts.joined(separator: " · "),
             in: ctx,
             rect: CGRect(x: -labelRadius * 0.65, y: -labelRadius * 0.72, width: labelRadius * 1.30, height: labelRadius * 0.18),
-            font: NSFont.monospacedSystemFont(ofSize: size * 0.023, weight: .medium),
+            font: CoreTextCanvas.font(.monoMedium, size: size * 0.023),
             color: secondaryInk,
-            alignment: .center
+            alignment: .center,
+            truncation: .end
         )
         ctx.restoreGState()
 
@@ -376,19 +640,25 @@ enum ArtlessSleeveRenderer {
         ctx.addArc(center: center, radius: size * 0.024, startAngle: 0, endAngle: .pi * 2, clockwise: false)
         ctx.fillPath()
 
-        // Corner archive sticker at top-left of outer sleeve so the title is also visible while stacked in the crate!
+        // Corner archive sticker at top-left of outer sleeve so the title is also visible while stacked in the crate.
         let stickerRect = CGRect(x: size * 0.07, y: size * 0.84, width: size * 0.58, height: size * 0.095)
         ctx.setFillColor(CGColor(srgbRed: 0.93, green: 0.90, blue: 0.84, alpha: 0.95))
         ctx.fill(stickerRect)
-        ctx.setFillColor(stampColor.cgColor)
+        ctx.setFillColor(stampColor)
         ctx.fill(CGRect(x: stickerRect.minX, y: stickerRect.minY, width: size * 0.014, height: stickerRect.height))
-        drawText(
+        CoreTextCanvas.draw(
             displayName,
             in: ctx,
-            rect: stickerRect.insetBy(dx: size * 0.026, dy: size * 0.018),
-            font: NSFont.monospacedSystemFont(ofSize: size * 0.032, weight: .semibold),
-            color: NSColor(srgbRed: 0.14, green: 0.13, blue: 0.12, alpha: 0.94),
-            alignment: .left
+            rect: CGRect(
+                x: stickerRect.minX + size * 0.028,
+                y: stickerRect.minY + size * 0.012,
+                width: stickerRect.width - size * 0.044,
+                height: stickerRect.height - size * 0.024
+            ),
+            font: CoreTextCanvas.font(.monoSemibold, size: size * 0.032),
+            color: CGColor(srgbRed: 0.14, green: 0.13, blue: 0.12, alpha: 0.94),
+            alignment: .left,
+            truncation: .middle
         )
 
         return CGColor(srgbRed: 0.93, green: 0.90, blue: 0.84, alpha: 1)
@@ -421,27 +691,39 @@ enum ArtlessSleeveRenderer {
         }
         ctx.strokePath()
 
-        // Top studio lacquer header strip (visible when stacked behind sleeves in the crate!).
+        // Top studio lacquer header strip (visible when stacked behind sleeves in the crate).
         let stripRect = CGRect(x: size * 0.07, y: size * 0.855, width: size * 0.86, height: size * 0.08)
         ctx.setFillColor(CGColor(srgbRed: 0.74, green: 0.74, blue: 0.72, alpha: 0.14))
         ctx.fill(stripRect)
         ctx.setFillColor(CGColor(srgbRed: 0.92, green: 0.29, blue: 0.29, alpha: 0.90))
         ctx.fill(CGRect(x: stripRect.minX, y: stripRect.minY, width: size * 0.012, height: stripRect.height))
-        drawText(
+        CoreTextCanvas.draw(
             source.title,
             in: ctx,
-            rect: CGRect(x: stripRect.minX + size * 0.026, y: stripRect.minY + size * 0.015, width: stripRect.width * 0.72, height: stripRect.height * 0.7),
-            font: NSFont.systemFont(ofSize: size * 0.031, weight: .medium),
-            color: NSColor(srgbRed: 0.88, green: 0.87, blue: 0.84, alpha: 0.92),
-            alignment: .left
+            rect: CGRect(
+                x: stripRect.minX + size * 0.026,
+                y: stripRect.minY + size * 0.010,
+                width: stripRect.width * 0.70,
+                height: stripRect.height - size * 0.020
+            ),
+            font: CoreTextCanvas.font(.systemMedium, size: size * 0.031),
+            color: CGColor(srgbRed: 0.88, green: 0.87, blue: 0.84, alpha: 0.92),
+            alignment: .left,
+            truncation: .middle
         )
-        drawText(
+        CoreTextCanvas.draw(
             "ACETATE",
             in: ctx,
-            rect: CGRect(x: stripRect.maxX - size * 0.20, y: stripRect.minY + size * 0.02, width: size * 0.18, height: stripRect.height * 0.6),
-            font: NSFont.monospacedSystemFont(ofSize: size * 0.024, weight: .semibold),
-            color: NSColor(srgbRed: 0.92, green: 0.29, blue: 0.29, alpha: 0.9),
-            alignment: .right
+            rect: CGRect(
+                x: stripRect.maxX - size * 0.21,
+                y: stripRect.minY + size * 0.012,
+                width: size * 0.19,
+                height: stripRect.height - size * 0.024
+            ),
+            font: CoreTextCanvas.font(.monoSemibold, size: size * 0.024),
+            color: CGColor(srgbRed: 0.92, green: 0.29, blue: 0.29, alpha: 0.9),
+            alignment: .right,
+            truncation: .end
         )
 
         // Large cutout exposing gleaming lacquer acetate + frosted metallic silver center sticker.
@@ -510,39 +792,41 @@ enum ArtlessSleeveRenderer {
         }
         ctx.strokePath()
 
-        // Studio dubplate extra drive-pin hole (classic lacquer cutting lathe detail!).
+        // Studio dubplate extra drive-pin hole (classic lacquer cutting lathe detail).
         ctx.setFillColor(CGColor(srgbRed: 0.10, green: 0.10, blue: 0.11, alpha: 1))
         ctx.addArc(center: CGPoint(x: center.x + silverRadius * 0.36, y: center.y), radius: size * 0.014, startAngle: 0, endAngle: .pi * 2, clockwise: false)
         ctx.fillPath()
 
         // Handwritten-feel ink lettering on the frosted silver sticker.
-        let penInk = NSColor(srgbRed: 0.10, green: 0.16, blue: 0.30, alpha: 0.90)
-        let handwrittenFont = NSFont(name: "Noteworthy-Bold", size: size * 0.036)
-            ?? NSFont(name: "Bradley Hand", size: size * 0.038)
-            ?? NSFontManager.shared.convert(NSFont.systemFont(ofSize: size * 0.035, weight: .medium), toHaveTrait: .italicFontMask)
+        let penInk = CGColor(srgbRed: 0.10, green: 0.16, blue: 0.30, alpha: 0.90)
+        let penInkSoft = CGColor(srgbRed: 0.10, green: 0.16, blue: 0.30, alpha: 0.45)
+        let handwrittenFont = CoreTextCanvas.font(.handwritten, size: size * 0.036)
         let tilt = CGFloat((CrateHash.unit(seed, salt: 9) - 0.5) * 0.09)
         ctx.saveGState()
         ctx.translateBy(x: center.x, y: center.y)
         ctx.rotate(by: tilt)
-        drawText(
+        CoreTextCanvas.draw(
             source.title,
             in: ctx,
-            rect: CGRect(x: -silverRadius * 0.78, y: silverRadius * 0.29, width: silverRadius * 1.56, height: silverRadius * 0.24),
+            rect: CGRect(x: -silverRadius * 0.78, y: silverRadius * 0.28, width: silverRadius * 1.56, height: silverRadius * 0.24),
             font: handwrittenFont,
             color: penInk,
-            alignment: .center
+            alignment: .center,
+            truncation: .middle
         )
-        let sub = bpm.map { "TAKE · \(Int($0.rounded())) BPM" } ?? "DIRECT LACQUER · \(CrateHash.catalogCode(for: source))"
-        drawText(
+        let validBPM = bpm.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        let sub = validBPM.map { "TAKE · \(Int($0.rounded())) BPM" } ?? "DIRECT LACQUER · \(CrateHash.catalogCode(for: source))"
+        CoreTextCanvas.draw(
             sub,
             in: ctx,
             rect: CGRect(x: -silverRadius * 0.74, y: -silverRadius * 0.52, width: silverRadius * 1.48, height: silverRadius * 0.20),
-            font: NSFont.monospacedSystemFont(ofSize: size * 0.023, weight: .medium),
-            color: NSColor(srgbRed: 0.14, green: 0.16, blue: 0.20, alpha: 0.78),
-            alignment: .center
+            font: CoreTextCanvas.font(.monoMedium, size: size * 0.023),
+            color: CGColor(srgbRed: 0.14, green: 0.16, blue: 0.20, alpha: 0.78),
+            alignment: .center,
+            truncation: .end
         )
         // Deterministic handwritten waveform flourish at bottom of label.
-        ctx.setStrokeColor(penInk.withAlphaComponent(0.45).cgColor)
+        ctx.setStrokeColor(penInkSoft)
         ctx.setLineWidth(max(1.2, size * 0.0038))
         let waveY = -silverRadius * 0.66
         ctx.move(to: CGPoint(x: -silverRadius * 0.42, y: waveY))
@@ -596,22 +880,24 @@ enum ArtlessSleeveRenderer {
         ctx.setLineWidth(max(1, size * 0.0025))
         ctx.stroke(CGRect(x: pad, y: pad, width: size - pad * 2, height: size - pad * 2))
 
-        // Top hardware silk-screen header (clearly visible even when stacked!).
-        drawText(
+        // Top hardware silk-screen header (clearly visible even when stacked).
+        CoreTextCanvas.draw(
             "VS-16",
             in: ctx,
             rect: CGRect(x: pad + size * 0.03, y: size - pad - size * 0.105, width: size * 0.34, height: size * 0.08),
-            font: NSFont.monospacedSystemFont(ofSize: size * 0.062, weight: .bold),
-            color: NSColor(srgbRed: 0.95, green: 0.92, blue: 0.86, alpha: 0.95),
-            alignment: .left
+            font: CoreTextCanvas.font(.monoBold, size: size * 0.062),
+            color: CGColor(srgbRed: 0.95, green: 0.92, blue: 0.86, alpha: 0.95),
+            alignment: .left,
+            truncation: .end
         )
-        drawText(
+        CoreTextCanvas.draw(
             CrateHash.catalogCode(for: source),
             in: ctx,
             rect: CGRect(x: size - pad - size * 0.30, y: size - pad - size * 0.095, width: size * 0.27, height: size * 0.06),
-            font: NSFont.monospacedSystemFont(ofSize: size * 0.036, weight: .semibold),
-            color: NSColor(srgbRed: 0.95, green: 0.65, blue: 0.35, alpha: 0.92),
-            alignment: .right
+            font: CoreTextCanvas.font(.monoSemibold, size: size * 0.036),
+            color: CGColor(srgbRed: 0.95, green: 0.65, blue: 0.35, alpha: 0.92),
+            alignment: .right,
+            truncation: .end
         )
 
         // 8-color hardware pad spectrum stripe across the top seam.
@@ -664,21 +950,23 @@ enum ArtlessSleeveRenderer {
 
         // Bottom silk-screen kit title and count.
         let title = source.album.isEmpty ? source.title : source.album
-        drawText(
+        CoreTextCanvas.draw(
             title,
             in: ctx,
             rect: CGRect(x: pad + size * 0.03, y: pad + size * 0.09, width: size - pad * 2 - size * 0.06, height: size * 0.075),
-            font: NSFont.systemFont(ofSize: size * 0.044, weight: .semibold),
-            color: NSColor(srgbRed: 0.94, green: 0.92, blue: 0.88, alpha: 0.94),
-            alignment: .left
+            font: CoreTextCanvas.font(.systemSemibold, size: size * 0.044),
+            color: CGColor(srgbRed: 0.94, green: 0.92, blue: 0.88, alpha: 0.94),
+            alignment: .left,
+            truncation: .end
         )
-        drawText(
+        CoreTextCanvas.draw(
             "出厂鼓组 · \(sampleCount) 音色",
             in: ctx,
             rect: CGRect(x: pad + size * 0.03, y: pad + size * 0.035, width: size - pad * 2 - size * 0.06, height: size * 0.05),
-            font: NSFont.monospacedSystemFont(ofSize: size * 0.028, weight: .medium),
-            color: NSColor(srgbRed: 0.94, green: 0.92, blue: 0.88, alpha: 0.56),
-            alignment: .left
+            font: CoreTextCanvas.font(.monoMedium, size: size * 0.028),
+            color: CGColor(srgbRed: 0.94, green: 0.92, blue: 0.88, alpha: 0.56),
+            alignment: .left,
+            truncation: .end
         )
 
         return CGColor(srgbRed: 0.95, green: 0.65, blue: 0.35, alpha: 1)
@@ -702,33 +990,6 @@ enum ArtlessSleeveRenderer {
             ctx.setFillColor(CGColor(srgbRed: bright ? 1 : 0, green: bright ? 0.97 : 0, blue: bright ? 0.92 : 0, alpha: strength))
             ctx.fill(CGRect(x: x, y: y, width: max(1, size * 0.004), height: max(1, size * 0.004)))
         }
-    }
-
-    private nonisolated static func drawText(
-        _ string: String,
-        in ctx: CGContext,
-        rect: CGRect,
-        font: NSFont,
-        color: NSColor,
-        alignment: NSTextAlignment,
-        maxLines: Int = 1
-    ) {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = alignment
-        paragraph.lineBreakMode = maxLines > 1 ? .byTruncatingTail : .byTruncatingMiddle
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: color,
-            .paragraphStyle: paragraph,
-        ]
-        let attributed = NSAttributedString(string: string, attributes: attrs)
-        ctx.saveGState()
-        NSGraphicsContext.saveGraphicsState()
-        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSGraphicsContext.current = nsCtx
-        attributed.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        NSGraphicsContext.restoreGraphicsState()
-        ctx.restoreGState()
     }
 }
 
@@ -937,13 +1198,19 @@ enum VinylDiscRenderer {
         // Determine legible ink for the label's luminance.
         let comps = labelColor.components ?? [0.7, 0.5, 0.3, 1]
         let lum = 0.2126 * (comps.first ?? 0.5) + 0.7152 * (comps.count > 1 ? comps[1] : 0.5) + 0.0722 * (comps.count > 2 ? comps[2] : 0.5)
-        let ink = lum > 0.48
-            ? NSColor(srgbRed: 0.10, green: 0.09, blue: 0.08, alpha: 0.90)
-            : NSColor(srgbRed: 0.96, green: 0.94, blue: 0.89, alpha: 0.94)
-        let softInk = ink.withAlphaComponent(0.68)
+        let isLightLabel = lum > 0.48
+        let ink = isLightLabel
+            ? CGColor(srgbRed: 0.10, green: 0.09, blue: 0.08, alpha: 0.90)
+            : CGColor(srgbRed: 0.96, green: 0.94, blue: 0.89, alpha: 0.94)
+        let softInk = isLightLabel
+            ? CGColor(srgbRed: 0.10, green: 0.09, blue: 0.08, alpha: 0.68)
+            : CGColor(srgbRed: 0.96, green: 0.94, blue: 0.89, alpha: 0.68)
+        let faintRule = isLightLabel
+            ? CGColor(srgbRed: 0.10, green: 0.09, blue: 0.08, alpha: 0.20)
+            : CGColor(srgbRed: 0.96, green: 0.94, blue: 0.89, alpha: 0.20)
 
         // Subtle pressing ring and border rule on the center label.
-        ctx.setStrokeColor(ink.withAlphaComponent(0.20).cgColor)
+        ctx.setStrokeColor(faintRule)
         ctx.setLineWidth(max(1, s * 0.0025))
         ctx.addArc(center: center, radius: labelR * 0.90, startAngle: 0, endAngle: .pi * 2, clockwise: false)
         ctx.strokePath()
@@ -951,17 +1218,38 @@ enum VinylDiscRenderer {
         ctx.strokePath()
 
         // Horizontal classic record-label rule bar.
-        ctx.setFillColor(ink.withAlphaComponent(0.18).cgColor)
+        ctx.setFillColor(faintRule)
         ctx.fill(CGRect(x: center.x - labelR * 0.80, y: center.y + labelR * 0.16, width: labelR * 1.60, height: max(1, s * 0.0025)))
         ctx.fill(CGRect(x: center.x - labelR * 0.80, y: center.y - labelR * 0.18, width: labelR * 1.60, height: max(1, s * 0.0025)))
 
-        // Printed label typography (so you literally watch it spin at 33 1/3 RPM!).
-        drawCentered(title, in: ctx, rect: CGRect(x: center.x - labelR * 0.74, y: center.y + labelR * 0.24, width: labelR * 1.48, height: labelR * 0.28),
-                     font: NSFont.systemFont(ofSize: s * 0.032, weight: .bold), color: ink)
-        drawCentered(artist.isEmpty ? catalogCode : artist, in: ctx, rect: CGRect(x: center.x - labelR * 0.68, y: center.y - labelR * 0.48, width: labelR * 1.36, height: labelR * 0.22),
-                     font: NSFont.systemFont(ofSize: s * 0.025, weight: .medium), color: softInk)
-        drawCentered("33⅓ RPM · \(catalogCode)", in: ctx, rect: CGRect(x: center.x - labelR * 0.60, y: center.y - labelR * 0.72, width: labelR * 1.20, height: labelR * 0.18),
-                     font: NSFont.monospacedSystemFont(ofSize: s * 0.019, weight: .semibold), color: softInk)
+        // Printed label typography drawn with thread-safe Core Text.
+        CoreTextCanvas.draw(
+            title,
+            in: ctx,
+            rect: CGRect(x: center.x - labelR * 0.74, y: center.y + labelR * 0.24, width: labelR * 1.48, height: labelR * 0.28),
+            font: CoreTextCanvas.font(.systemBold, size: s * 0.032),
+            color: ink,
+            alignment: .center,
+            truncation: .end
+        )
+        CoreTextCanvas.draw(
+            artist.isEmpty ? catalogCode : artist,
+            in: ctx,
+            rect: CGRect(x: center.x - labelR * 0.68, y: center.y - labelR * 0.48, width: labelR * 1.36, height: labelR * 0.22),
+            font: CoreTextCanvas.font(.systemMedium, size: s * 0.025),
+            color: softInk,
+            alignment: .center,
+            truncation: .end
+        )
+        CoreTextCanvas.draw(
+            "33⅓ RPM · \(catalogCode)",
+            in: ctx,
+            rect: CGRect(x: center.x - labelR * 0.60, y: center.y - labelR * 0.72, width: labelR * 1.20, height: labelR * 0.18),
+            font: CoreTextCanvas.font(.monoSemibold, size: s * 0.019),
+            color: softInk,
+            alignment: .center,
+            truncation: .end
+        )
 
         ctx.restoreGState()
 
@@ -976,18 +1264,5 @@ enum VinylDiscRenderer {
         ctx.strokePath()
 
         return ctx.makeImage()
-    }
-
-    private nonisolated static func drawCentered(_ text: String, in ctx: CGContext, rect: CGRect, font: NSFont, color: NSColor) {
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
-        style.lineBreakMode = .byTruncatingTail
-        let attr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
-        ctx.saveGState()
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        attr.draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        NSGraphicsContext.restoreGraphicsState()
-        ctx.restoreGState()
     }
 }

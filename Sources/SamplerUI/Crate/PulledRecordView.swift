@@ -25,6 +25,10 @@ struct PulledRecordStageRepresentable: NSViewRepresentable {
         apply(to: view)
     }
 
+    static func dismantleNSView(_ view: PulledRecordNSView, coordinator: ()) {
+        view.teardown()
+    }
+
     private func apply(to view: PulledRecordNSView) {
         view.onReturn = onReturn
         view.reduceMotion = reduceMotion
@@ -41,6 +45,7 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
     private var currentSleeve: RecordSleeve?
     private var currentAsset: SampleAsset?
     private var isAuditioning = false
+    private var isWindowHiddenOrMiniaturized = false
 
     // MARK: Core Animation layers
 
@@ -73,6 +78,7 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
     private var lastProgress: Double?
 
     private var displayLink: CADisplayLink?
+    private var windowObservers: [NSObjectProtocol] = []
     private var lastTimestamp: CFTimeInterval = 0
     private var lastSleeveID: String?
     private var lastDiscKey: String?
@@ -98,9 +104,30 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    deinit {
+        discRenderTask?.cancel()
+        discRenderTask = nil
+        displayLink?.invalidate()
+        displayLink = nil
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+    }
+
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func teardown() {
+        downPoint = nil
+        didDrag = false
+        discRenderTask?.cancel()
+        discRenderTask = nil
+        removeWindowObservers()
+        teardownDisplayLink()
+        onReturn = nil
+    }
 
     private func setupLayers() {
         guard let root = layer else { return }
@@ -224,20 +251,100 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil {
+        removeWindowObservers()
+        if let window {
+            isWindowHiddenOrMiniaturized = window.isMiniaturized || NSApp.isHidden
+            installWindowObservers(for: window)
             setupDisplayLink()
             wakeDisplayLink()
+            if vinylDiscLayer.contents == nil {
+                rebuildVinylDiscIfNeeded(force: true)
+            }
         } else {
+            discRenderTask?.cancel()
+            discRenderTask = nil
             teardownDisplayLink()
         }
     }
 
+    private func installWindowObservers(for window: NSWindow) {
+        let nc = NotificationCenter.default
+        windowObservers = [
+            nc.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.downPoint = nil
+                    self?.didDrag = false
+                    self?.discRenderTask?.cancel()
+                    self?.discRenderTask = nil
+                    self?.teardownDisplayLink()
+                }
+            },
+            nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isWindowHiddenOrMiniaturized = true
+                    self?.discRenderTask?.cancel()
+                    self?.discRenderTask = nil
+                    self?.pauseDisplayLink()
+                }
+            },
+            nc.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isWindowHiddenOrMiniaturized = NSApp.isHidden
+                    self?.resumeAfterUnhide()
+                }
+            },
+            nc.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.downPoint = nil
+                    self?.didDrag = false
+                }
+            },
+            nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isWindowHiddenOrMiniaturized = true
+                    self?.discRenderTask?.cancel()
+                    self?.discRenderTask = nil
+                    self?.pauseDisplayLink()
+                }
+            },
+            nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isWindowHiddenOrMiniaturized = self.window?.isMiniaturized ?? false
+                    self.resumeAfterUnhide()
+                }
+            },
+        ]
+    }
+
+    private func removeWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+    }
+
+    private func resumeAfterUnhide() {
+        guard !isWindowHiddenOrMiniaturized else { return }
+        if vinylDiscLayer.contents == nil {
+            rebuildVinylDiscIfNeeded(force: true)
+        }
+        wakeDisplayLink()
+    }
+
     private func setupDisplayLink() {
-        guard displayLink == nil else { return }
-        let link = self.displayLink(target: self, selector: #selector(onDisplayLink(_:)))
+        guard displayLink == nil, window != nil else { return }
+        let target = CrateDisplayLinkTarget { [weak self] link in
+            self?.onDisplayLink(link)
+        }
+        let link = self.displayLink(target: target, selector: #selector(CrateDisplayLinkTarget.step(_:)))
         link.add(to: .main, forMode: .common)
         link.isPaused = true
         displayLink = link
+    }
+
+    private func pauseDisplayLink() {
+        displayLink?.isPaused = true
     }
 
     private func teardownDisplayLink() {
@@ -246,12 +353,13 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
     }
 
     private func wakeDisplayLink() {
+        guard !isWindowHiddenOrMiniaturized else { return }
         if reduceMotion {
             pullSpring = (1, 0, 1)
             slideSpring = (1, 0, 1)
             if let p = audition.pollProgress(in: session), isAuditioning {
                 lastProgress = p
-                armSpring = (p, 0, p)
+                armSpring = (0.08 + p * 0.92, 0, 0.08 + p * 0.92)
             } else {
                 lastProgress = nil
                 armSpring = (0, 0, 0)
@@ -283,6 +391,12 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
 
         if sleeveChanged {
             lastSleeveID = sleeve.id
+            cachedArt = nil
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            sleeveArtLayer.contents = nil
+            CATransaction.commit()
+
             let variant = Int(CrateHash.fnv1a(sleeve.id) % UInt64(max(SleeveDetailTextures.wearVariants.count, 1)))
             if SleeveDetailTextures.wearVariants.indices.contains(variant) {
                 sleeveWearLayer.contents = SleeveDetailTextures.wearVariants[variant]
@@ -330,9 +444,11 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
     }
 
     private func rebuildVinylDiscIfNeeded(force: Bool = false) {
-        guard let sleeve = currentSleeve else { return }
+        guard !isWindowHiddenOrMiniaturized, let sleeve = currentSleeve else { return }
         let asset = currentAsset ?? sleeve.assets.first
-        let key = "\(sleeve.id)|\(asset?.id.uuidString ?? "none")|\(asset?.overview.count ?? 0)|\(cachedArt != nil)"
+        let sliceFrames = asset?.slices.map { String($0.frame) }.joined(separator: ",") ?? ""
+        let updatedStamp = asset.map { String($0.updatedAt.timeIntervalSinceReferenceDate) } ?? "none"
+        let key = "\(sleeve.id)|\(asset?.id.uuidString ?? "none")|\(updatedStamp)|\(asset?.overview.count ?? 0)|\(sliceFrames)|\(cachedArt != nil)"
         guard force || key != lastDiscKey else { return }
         lastDiscKey = key
 
@@ -371,7 +487,11 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
         }
     }
 
-    @objc private func onDisplayLink(_ link: CADisplayLink) {
+    private func onDisplayLink(_ link: CADisplayLink) {
+        guard !isWindowHiddenOrMiniaturized else {
+            link.isPaused = true
+            return
+        }
         let now = link.timestamp
         let dt = min(max(lastTimestamp > 0 ? now - lastTimestamp : 1.0 / 60.0, 1.0 / 240.0), 1.0 / 24.0)
         lastTimestamp = now
@@ -462,17 +582,19 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        // Sleeve layers
-        sleeveContainer.frame = sleeveRect
+        // Sleeve layers: always use bounds + position (never frame) on a transformed CALayer.
+        let sleeveBounds = CGRect(origin: .zero, size: sleeveRect.size)
+        sleeveContainer.bounds = sleeveBounds
+        sleeveContainer.position = CGPoint(x: sleeveRect.midX, y: sleeveRect.midY)
         sleeveContainer.opacity = Float(min(max(pull * 1.4, 0), 1))
         let subtleTilt = (1 - pull) * -0.06
         sleeveContainer.transform = CATransform3DMakeRotation(subtleTilt, 0, 0, 1)
 
-        sleeveShadowLayer.frame = sleeveContainer.bounds
-        sleeveShadowLayer.shadowPath = CGPath(roundedRect: sleeveContainer.bounds, cornerWidth: 4, cornerHeight: 4, transform: nil)
-        sleeveArtLayer.frame = sleeveContainer.bounds
-        sleeveWearLayer.frame = sleeveArtLayer.bounds
-        sleeveSheenLayer.frame = sleeveArtLayer.bounds
+        sleeveShadowLayer.frame = sleeveBounds
+        sleeveShadowLayer.shadowPath = CGPath(roundedRect: sleeveBounds, cornerWidth: 4, cornerHeight: 4, transform: nil)
+        sleeveArtLayer.frame = sleeveBounds
+        sleeveWearLayer.frame = sleeveBounds
+        sleeveSheenLayer.frame = sleeveBounds
         sleeveOpeningShadow.frame = CGRect(x: side - 12, y: 0, width: 12, height: side)
 
         // Vinyl disc layers
@@ -513,16 +635,28 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
         armPivotBase.path = basePath
         armPivotBase.opacity = Float(min(max(slide, 0), 1))
 
-        // Arm tip sweeps from parked rest position (outside outer rim) across the grooves as progress advances.
+        // Arm tip smoothly swings from parked rest position onto the outer lead-in groove during
+        // `engaged ∈ [0, 0.08]`, then tracks continuously inward across `[0.08, 1.0]`.
         let discCenter = CGPoint(x: discFrame.midX, y: discFrame.midY)
-        let engaged = CGFloat(armSpring.value) // 0 = parked, 0.08...1.0 = outer...inner groove
+        let engaged = CGFloat(armSpring.value)
+        let parkedTip = CGPoint(x: pivot.x - 4, y: discFrame.midY + discDiameter * 0.16)
+        let outerContactAngle: CGFloat = 0.28
+        let outerGrooveTip = CGPoint(
+            x: discCenter.x + cos(outerContactAngle) * outerGrooveR,
+            y: discCenter.y + sin(outerContactAngle) * outerGrooveR
+        )
         let tipPoint: CGPoint
-        if engaged <= 0.02 {
-            tipPoint = CGPoint(x: pivot.x - 4, y: discFrame.midY + discDiameter * 0.16)
+        if engaged <= 0.08 {
+            let t = min(max(engaged / 0.08, 0), 1)
+            let eased = t * t * (3.0 - 2.0 * t)
+            tipPoint = CGPoint(
+                x: parkedTip.x + (outerGrooveTip.x - parkedTip.x) * eased,
+                y: parkedTip.y + (outerGrooveTip.y - parkedTip.y) * eased
+            )
         } else {
             let norm = min(max((engaged - 0.08) / 0.92, 0), 1)
             let grooveR = outerGrooveR - norm * (outerGrooveR - innerGrooveR)
-            let contactAngle: CGFloat = 0.28 + norm * 0.12
+            let contactAngle: CGFloat = outerContactAngle + norm * 0.12
             tipPoint = CGPoint(
                 x: discCenter.x + cos(contactAngle) * grooveR,
                 y: discCenter.y + sin(contactAngle) * grooveR
@@ -584,11 +718,12 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
         guard hypot(now.x - start.x, now.y - start.y) >= 6 else { return }
         didDrag = true
         CrateDragCoordinator.isInternalDragActive = true
+        let thumb = cachedArt?.image ?? currentSleeve.flatMap { SleeveArtworkStore.shared.cachedArtAnySize(for: $0)?.image }
         let dragItem = CrateDragFactory.makeDraggingItem(
             asset: asset,
             session: session,
             originInView: now,
-            thumbnail: cachedArt?.image
+            thumbnail: thumb
         )
         beginDraggingSession(with: [dragItem], event: event, source: self)
     }
