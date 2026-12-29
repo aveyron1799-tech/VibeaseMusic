@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -57,38 +58,153 @@ public enum AudioFiles {
                                 bitDepth: Int = 24) throws {
         let range = (range ?? 0..<buffer.frameCount).clamped(to: 0..<buffer.frameCount)
         guard !range.isEmpty else { throw AudioFileError.empty }
-        let fm = FileManager.default
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let temporary = url.deletingLastPathComponent()
-            .appendingPathComponent(".\(UUID().uuidString).wav")
-        defer { try? fm.removeItem(at: temporary) }
+        try PCMWAV.write(buffer, range: range, to: url, bitDepth: bitDepth)
+    }
+}
+
+enum PCMWAV {
+    static func write(_ buffer: SampleBuffer, range: Range<Int>, to url: URL,
+                      bitDepth: Int) throws {
+        guard bitDepth == 16 || bitDepth == 24 else {
+            throw AudioFileError.unreadable("\(bitDepth) bit")
+        }
+        guard !range.isEmpty, buffer.sampleRate > 0 else { throw AudioFileError.empty }
+        let channels = buffer.channelCount
+        let bytesPerSample = bitDepth / 8
+        let blockAlign = channels * bytesPerSample
+        let byteRate = UInt32((buffer.sampleRate * Double(blockAlign)).rounded())
+        let dataSize = range.count * blockAlign
+        let fileManager = FileManager.default
+        let directory = url.deletingLastPathComponent()
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let temporary = directory.appendingPathComponent(".\(UUID().uuidString).wav")
+        defer { try? fileManager.removeItem(at: temporary) }
+
+        var fileError: Error?
+        fileManager.createFile(atPath: temporary.path, contents: nil)
         do {
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: buffer.sampleRate,
-                AVNumberOfChannelsKey: buffer.channelCount,
-                AVLinearPCMBitDepthKey: bitDepth,
-                AVLinearPCMIsFloatKey: false,
-                AVLinearPCMIsBigEndianKey: false,
-            ]
-            let file = try AVAudioFile(forWriting: temporary, settings: settings,
-                                       commonFormat: .pcmFormatFloat32, interleaved: false)
-            guard let chunk = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 65_536),
-                  let data = chunk.floatChannelData else { throw AudioFileError.empty }
+            let handle = try FileHandle(forWritingTo: temporary)
+            defer { try? handle.close() }
+            try handle.write(contentsOf: header(
+                sampleRate: UInt32(buffer.sampleRate.rounded()),
+                channels: UInt16(channels), bitDepth: UInt16(bitDepth),
+                blockAlign: UInt16(blockAlign), byteRate: byteRate, dataSize: UInt32(dataSize)
+            ))
+
+            let chunkFrames = 16_384
+            let scale: Float = bitDepth == 16 ? 32_767 : 8_388_607
+            var leftChunk = [Float](repeating: 0, count: chunkFrames)
+            var rightChunk = [Float](repeating: 0, count: chunkFrames)
+            var quantizedL = [Int32](repeating: 0, count: chunkFrames)
+            var quantizedR = [Int32](repeating: 0, count: chunkFrames)
             var position = range.lowerBound
             while position < range.upperBound {
-                let count = min(65_536, range.upperBound - position)
-                data[0].update(from: buffer.left + position, count: count)
-                if buffer.channelCount == 2 { data[1].update(from: buffer.right + position, count: count) }
-                chunk.frameLength = AVAudioFrameCount(count)
-                try file.write(from: chunk)
+                let count = min(chunkFrames, range.upperBound - position)
+                leftChunk.withUnsafeMutableBufferPointer { destination in
+                    destination.baseAddress!.update(from: buffer.left + position, count: count)
+                }
+                if channels == 2 {
+                    rightChunk.withUnsafeMutableBufferPointer { destination in
+                        destination.baseAddress!.update(from: buffer.right + position, count: count)
+                    }
+                }
+                var lower: Float = -1
+                var upper: Float = 1
+                var gain = scale
+                quantizedL.withUnsafeMutableBufferPointer { quantized in
+                    leftChunk.withUnsafeMutableBufferPointer { pointer in
+                        vDSP_vclip(pointer.baseAddress!, 1, &lower, &upper,
+                                   pointer.baseAddress!, 1, vDSP_Length(count))
+                        vDSP_vsmul(pointer.baseAddress!, 1, &gain,
+                                   pointer.baseAddress!, 1, vDSP_Length(count))
+                        vDSP_vfix32(pointer.baseAddress!, 1, quantized.baseAddress!, 1, vDSP_Length(count))
+                    }
+                }
+                if channels == 2 {
+                    quantizedR.withUnsafeMutableBufferPointer { quantized in
+                        rightChunk.withUnsafeMutableBufferPointer { pointer in
+                            vDSP_vclip(pointer.baseAddress!, 1, &lower, &upper,
+                                       pointer.baseAddress!, 1, vDSP_Length(count))
+                            vDSP_vsmul(pointer.baseAddress!, 1, &gain,
+                                       pointer.baseAddress!, 1, vDSP_Length(count))
+                            vDSP_vfix32(pointer.baseAddress!, 1, quantized.baseAddress!, 1, vDSP_Length(count))
+                        }
+                    }
+                }
+
+                var bytes = [UInt8](repeating: 0, count: count * blockAlign)
+                bytes.withUnsafeMutableBufferPointer { output in
+                    var destination = output.baseAddress!
+                    if channels == 2 {
+                        for index in 0..<count {
+                            let left = quantizedL[index]
+                            let right = quantizedR[index]
+                            if bitDepth == 16 {
+                                destination[0] = UInt8(truncatingIfNeeded: left)
+                                destination[1] = UInt8(truncatingIfNeeded: left >> 8)
+                                destination[2] = UInt8(truncatingIfNeeded: right)
+                                destination[3] = UInt8(truncatingIfNeeded: right >> 8)
+                            } else {
+                                destination[0] = UInt8(truncatingIfNeeded: left)
+                                destination[1] = UInt8(truncatingIfNeeded: left >> 8)
+                                destination[2] = UInt8(truncatingIfNeeded: left >> 16)
+                                destination[3] = UInt8(truncatingIfNeeded: right)
+                                destination[4] = UInt8(truncatingIfNeeded: right >> 8)
+                                destination[5] = UInt8(truncatingIfNeeded: right >> 16)
+                            }
+                            destination = destination.advanced(by: blockAlign)
+                        }
+                    } else {
+                        for index in 0..<count {
+                            let value = quantizedL[index]
+                            if bitDepth == 16 {
+                                destination[0] = UInt8(truncatingIfNeeded: value)
+                                destination[1] = UInt8(truncatingIfNeeded: value >> 8)
+                            } else {
+                                destination[0] = UInt8(truncatingIfNeeded: value)
+                                destination[1] = UInt8(truncatingIfNeeded: value >> 8)
+                                destination[2] = UInt8(truncatingIfNeeded: value >> 16)
+                            }
+                            destination = destination.advanced(by: bytesPerSample)
+                        }
+                    }
+                }
+                try handle.write(contentsOf: Data(bytes))
                 position += count
             }
+        } catch {
+            fileError = error
         }
-        if fm.fileExists(atPath: url.path) {
-            _ = try fm.replaceItemAt(url, withItemAt: temporary)
+        if let fileError { throw fileError }
+        if fileManager.fileExists(atPath: url.path) {
+            _ = try fileManager.replaceItemAt(url, withItemAt: temporary)
         } else {
-            try fm.moveItem(at: temporary, to: url)
+            try fileManager.moveItem(at: temporary, to: url)
         }
+    }
+
+    private static func header(sampleRate: UInt32, channels: UInt16, bitDepth: UInt16,
+                               blockAlign: UInt16, byteRate: UInt32, dataSize: UInt32) -> Data {
+        var data = Data()
+        data.reserveCapacity(44)
+        data.append(contentsOf: Array("RIFF".utf8))
+        append(UInt32(36) + dataSize, to: &data)
+        data.append(contentsOf: Array("WAVE".utf8))
+        data.append(contentsOf: Array("fmt ".utf8))
+        append(UInt32(16), to: &data)
+        append(UInt16(1), to: &data)
+        append(channels, to: &data)
+        append(sampleRate, to: &data)
+        append(byteRate, to: &data)
+        append(blockAlign, to: &data)
+        append(bitDepth, to: &data)
+        data.append(contentsOf: Array("data".utf8))
+        append(dataSize, to: &data)
+        return data
+    }
+
+    private static func append<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+        var little = value.littleEndian
+        withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
     }
 }

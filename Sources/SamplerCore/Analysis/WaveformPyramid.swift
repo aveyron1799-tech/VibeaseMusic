@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// One drawable column. Band values are 0...1 energies used to colour the waveform:
@@ -29,7 +30,7 @@ public final class WaveformPyramid: @unchecked Sendable {
 
     /// `levels[n]` has one bin per `baseFrames * reduction^n` frames. Bands are stored as mean squares
     /// so coarser levels can be averaged.
-    private let levels: [[WaveBin]]
+    let levels: [[WaveBin]]
 
     private init(buffer: SampleBuffer, levels: [[WaveBin]]) {
         self.buffer = buffer
@@ -39,37 +40,99 @@ public final class WaveformPyramid: @unchecked Sendable {
     public static func build(_ buffer: SampleBuffer) async -> WaveformPyramid {
         let count = (buffer.frameCount + baseFrames - 1) / baseFrames
         var base = [WaveBin](repeating: WaveBin(), count: count)
+        guard buffer.frameCount > 0 else {
+            return WaveformPyramid(buffer: buffer, levels: [base])
+        }
         // One-pole crossovers are plenty for colour: about 200 Hz and 2.5 kHz.
         let lowCoefficient = Float(1 - exp(-2 * Double.pi * 200 / buffer.sampleRate))
         let highCoefficient = Float(1 - exp(-2 * Double.pi * 2500 / buffer.sampleRate))
-        var lowState: Float = 0
-        var midState: Float = 0
-        let left = buffer.left, right = buffer.right
-        base.withUnsafeMutableBufferPointer { bins in
-            for index in 0..<count {
-                let start = index * baseFrames
-                let end = Swift.min(start + baseFrames, buffer.frameCount)
-                var bin = WaveBin(min: .greatestFiniteMagnitude, max: -.greatestFiniteMagnitude)
-                for frame in start..<end {
-                    let l = left[frame], r = right[frame]
-                    bin.min = Swift.min(bin.min, Swift.min(l, r))
-                    bin.max = Swift.max(bin.max, Swift.max(l, r))
-                    let mono = (l + r) * 0.5
-                    lowState += lowCoefficient * (mono - lowState)
-                    midState += highCoefficient * (mono - midState)
-                    let mid = midState - lowState
-                    let high = mono - midState
-                    bin.rms += mono * mono
-                    bin.low += lowState * lowState
-                    bin.mid += mid * mid
-                    bin.high += high * high
+        let frames = buffer.frameCount
+        let padded = frames + 2
+        let lowFilter: [Float] = [lowCoefficient, 0, 0, -(1 - lowCoefficient), 0]
+        let highFilter: [Float] = [highCoefficient, 0, 0, -(1 - highCoefficient), 0]
+
+        var mono = [Float](repeating: 0, count: padded)
+        var low = [Float](repeating: 0, count: padded)
+        var highState = [Float](repeating: 0, count: padded)
+        var mid = [Float](repeating: 0, count: padded)
+        var high = [Float](repeating: 0, count: padded)
+
+        var half: Float = 0.5
+        mono.withUnsafeMutableBufferPointer { output in
+            let start = output.baseAddress!.advanced(by: 2)
+            vDSP_vadd(buffer.left, 1, buffer.right, 1, start, 1, vDSP_Length(frames))
+            vDSP_vsmul(start, 1, &half, start, 1, vDSP_Length(frames))
+        }
+        if Task.isCancelled { return WaveformPyramid(buffer: buffer, levels: [base]) }
+
+        mono.withUnsafeBufferPointer { input in
+            low.withUnsafeMutableBufferPointer { output in
+                vDSP_deq22(input.baseAddress!, 1, lowFilter, output.baseAddress!, 1, vDSP_Length(frames))
+            }
+        }
+        mono.withUnsafeBufferPointer { input in
+            highState.withUnsafeMutableBufferPointer { output in
+                vDSP_deq22(input.baseAddress!, 1, highFilter, output.baseAddress!, 1, vDSP_Length(frames))
+            }
+        }
+        if Task.isCancelled { return WaveformPyramid(buffer: buffer, levels: [base]) }
+
+        mono.withUnsafeBufferPointer { monoBuffer in
+            low.withUnsafeBufferPointer { lowBuffer in
+                highState.withUnsafeBufferPointer { highStateBuffer in
+                    mid.withUnsafeMutableBufferPointer { midBuffer in
+                        high.withUnsafeMutableBufferPointer { highBuffer in
+                            let monoStart = monoBuffer.baseAddress! + 2
+                            let lowStart = lowBuffer.baseAddress! + 2
+                            let highStateStart = highStateBuffer.baseAddress! + 2
+                            let midStart = midBuffer.baseAddress! + 2
+                            let highStart = highBuffer.baseAddress! + 2
+                            let length = vDSP_Length(frames)
+                            vDSP_vsub(highStateStart, 1, lowStart, 1, midStart, 1, length)
+                            vDSP_vsub(highStateStart, 1, monoStart, 1, highStart, 1, length)
+
+                            let left = buffer.left
+                            let right = buffer.right
+                            base.withUnsafeMutableBufferPointer { bins in
+                                for index in 0..<count {
+                                    if index & 0x3FF == 0, Task.isCancelled { return }
+                                    let start = index * baseFrames
+                                    let length = Swift.min(baseFrames, frames - start)
+                                    let vectorLength = vDSP_Length(length)
+                                    let offset = start
+
+                                    var leftMin: Float = 0
+                                    var rightMin: Float = 0
+                                    var leftMax: Float = 0
+                                    var rightMax: Float = 0
+                                    vDSP_minv(left + offset, 1, &leftMin, vectorLength)
+                                    vDSP_minv(right + offset, 1, &rightMin, vectorLength)
+                                    vDSP_maxv(left + offset, 1, &leftMax, vectorLength)
+                                    vDSP_maxv(right + offset, 1, &rightMax, vectorLength)
+
+                                    var rmsSum: Float = 0
+                                    var lowSum: Float = 0
+                                    var midSum: Float = 0
+                                    var highSum: Float = 0
+                                    vDSP_dotpr(monoStart + offset, 1, monoStart + offset, 1, &rmsSum, vectorLength)
+                                    vDSP_dotpr(lowStart + offset, 1, lowStart + offset, 1, &lowSum, vectorLength)
+                                    vDSP_dotpr(midStart + offset, 1, midStart + offset, 1, &midSum, vectorLength)
+                                    vDSP_dotpr(highStart + offset, 1, highStart + offset, 1, &highSum, vectorLength)
+
+                                    let scale = 1 / Float(length)
+                                    bins[index] = WaveBin(
+                                        min: Swift.min(leftMin, rightMin),
+                                        max: Swift.max(leftMax, rightMax),
+                                        rms: rmsSum * scale,
+                                        low: lowSum * scale,
+                                        mid: midSum * scale,
+                                        high: highSum * scale
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                let scale = 1 / Float(end - start)
-                bin.rms *= scale
-                bin.low *= scale
-                bin.mid *= scale
-                bin.high *= scale
-                bins[index] = bin
             }
         }
         var levels = [base]
