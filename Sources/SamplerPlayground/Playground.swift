@@ -4,7 +4,7 @@ import SamplerUI
 import SwiftUI
 
 /// Usage: swift run SamplerPlayground [--page workbench|arrange|crate] [--size 1400x880]
-///        [--load] [--play] [--deck] [--snapshot out.png] [--delay seconds]
+///        [--pad 0...63] [--load] [--play] [--deck] [--snapshot out.png] [--delay seconds]
 /// `--snapshot` captures the real window and quits.
 @main
 @MainActor
@@ -34,6 +34,7 @@ final class PlaygroundDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let session = DemoData.session()
         self.session = session
+        if let pad = value("--pad").flatMap({ Int($0) }) { session.selectPad(pad) }
         if let page = value("--page").flatMap(SamplerPage.init) { session.page = page }
         let size = value("--size")?.split(separator: "x").compactMap { Double($0) } ?? []
         let frame = CGSize(width: size.first ?? SK.defaultWindow.width, height: size.last ?? SK.defaultWindow.height)

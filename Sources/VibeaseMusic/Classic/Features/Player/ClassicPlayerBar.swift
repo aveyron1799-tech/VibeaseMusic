@@ -389,6 +389,17 @@ struct ClassicPlayerBar: View {
             }
             .help("播放队列")
 
+            LiquidGlassBareGlyphButton(
+                systemName: "waveform",
+                size: 13,
+                hitSize: 28,
+                disabled: !player.hasCurrentTrack,
+                diffused: isDiffused
+            ) {
+                SamplerWindowController.shared.show(loadingCurrentSong: true)
+            }
+            .help("采样这首歌")
+
             if showInlineVolume {
                 PlayerBarInlineVolumeControl(
                     volumeBeforeMute: $volumeBeforeMute,
