@@ -30,5 +30,21 @@ public enum DrumSynth {
     }
 
     /// Deterministic: the same call always yields identical samples. Blocking, off-main.
-    public static func kits(sampleRate: Double = 48_000) -> [Kit] { [] }
+    public static func kits(sampleRate: Double = 48_000) -> [Kit] {
+        let rate = sampleRate > 0 ? sampleRate : 48_000
+        return [(DrumFlavor.modern, String(localized: "VS-16 基础鼓组")),
+                (DrumFlavor.dusty, String(localized: "VS-16 灰尘鼓组"))].map { flavor, name in
+            let voices = (0..<16).map { pad in
+                Voice(
+                    name: String(localized: String.LocalizationValue(DrumDSP.voiceName(pad: pad, flavor: flavor))),
+                    tags: DrumDSP.voiceTags(pad: pad, flavor: flavor).map {
+                        String(localized: String.LocalizationValue($0))
+                    },
+                    chokeGroup: DrumDSP.chokeGroup(pad: pad),
+                    buffer: DrumDSP.makeVoice(pad: pad, flavor: flavor, sampleRate: rate)
+                )
+            }
+            return Kit(name: name, voices: voices)
+        }
+    }
 }
