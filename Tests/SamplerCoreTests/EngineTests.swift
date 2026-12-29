@@ -460,9 +460,9 @@ struct AudioPerformanceTests {
         var loads: [Double] = []
         loads.reserveCapacity(measuredBlocks)
         for _ in 0..<measuredBlocks {
-            let start = DispatchTime.now().uptimeNanoseconds
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
             sd_render(engine, left, right, UInt32(block))
-            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start)
+            let elapsed = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
             loads.append(elapsed / audioNanoseconds)
         }
         let average = loads.reduce(0, +) / Double(measuredBlocks)

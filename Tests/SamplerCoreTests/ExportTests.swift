@@ -329,7 +329,7 @@ private func makeTempDirectory() throws -> URL {
     #expect(stem.frameCount == mix.frameCount)
 }
 
-@Test(.disabled("等待真实 DSP 内核输出声音", { !kernelRendersSound() }))
+@Test
 func exportNormalizesMixAndStemsWithOneCommonGainWhenKernelHasSound() async throws {
     let destination = try makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: destination) }
@@ -362,7 +362,7 @@ func exportNormalizesMixAndStemsWithOneCommonGainWhenKernelHasSound() async thro
     }
 }
 
-@Test(.disabled("等待真实 DSP 内核输出声音", { !kernelRendersSound() }))
+@Test
 func exportIncludesTailWhenKernelHasSound() async throws {
     let destination = try makeTempDirectory()
     defer { try? FileManager.default.removeItem(at: destination) }
@@ -426,6 +426,84 @@ func exportIncludesTailWhenKernelHasSound() async throws {
     }
     #expect(!FileManager.default.fileExists(atPath: cancelDestination.path),
             "cancelled export left files behind")
+}
+
+@Test func exportStemsSumToLinearMixWithSharedChokeGroup() async throws {
+    let destination = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: destination) }
+    var project = SamplerProject(name: "ChokeSum", bpm: 120)
+    project.master.compressor = 0
+    project.master.limiter = false
+    project.master.gainDb = 0
+    project.pads[0].chokeGroup = 1
+    project.pads[1].chokeGroup = 1
+    project.pads[0].delaySend = 0.25
+    project.pads[1].reverbSend = 0.25
+    project.patterns[0].events = [
+        NoteEvent(pad: 0, tick: 0, duration: 960, velocity: 1),
+        NoteEvent(pad: 1, tick: 240, duration: 240, velocity: 0.9),
+    ]
+    let longBuf = SampleBuffer(frameCount: 48_000, sampleRate: 48_000, channelCount: 2) { l, r in
+        for i in 0..<48_000 {
+            let v = 0.35 * sin(2 * Float.pi * 220 * Float(i) / 48_000)
+            l[i] = v
+            r[i] = v * 0.8
+        }
+    }
+    let sources = addPads(&project, buffer: longBuf, pads: [0, 1])
+    let files = try await ProjectExporter.export(
+        project, pads: sources,
+        request: ExportRequest(range: .pattern(project.patterns[0].id, loops: 1),
+                               outputs: [.mix, .stems], sampleRate: 48_000, bitDepth: 24,
+                               includesTail: false, normalizes: false),
+        to: destination
+    ) { _ in }
+    let mixURL = try #require(files.first { $0.lastPathComponent == "混音.wav" })
+    let stem0URL = try #require(files.first { $0.lastPathComponent.hasPrefix("01 ") })
+    let stem1URL = try #require(files.first { $0.lastPathComponent.hasPrefix("02 ") })
+    let mix = try AudioFiles.decode(mixURL)
+    let stem0 = try AudioFiles.decode(stem0URL)
+    let stem1 = try AudioFiles.decode(stem1URL)
+    #expect(mix.frameCount == stem0.frameCount && mix.frameCount == stem1.frameCount)
+    var err = 0.0
+    var ref = 0.0
+    for i in 0..<mix.frameCount {
+        let dl = Double(mix.left[i]) - (Double(stem0.left[i]) + Double(stem1.left[i]))
+        let dr = Double(mix.right[i]) - (Double(stem0.right[i]) + Double(stem1.right[i]))
+        err += dl * dl + dr * dr
+        ref += Double(mix.left[i]) * Double(mix.left[i]) + Double(mix.right[i]) * Double(mix.right[i])
+    }
+    let errorDb = 10.0 * log10(max(err, 1e-30) / max(ref, 1e-30))
+    #expect(errorDb < -90)
+}
+
+@Test func midiSwingMatchesKernelOnNudgedNotesAndSkipsZeroVelocity() throws {
+    #expect(ExportPlanBuilder.swungTick(0, swing: 0.625) == 0)
+    #expect(ExportPlanBuilder.swungTick(60, swing: 0.625) == 75)
+    #expect(ExportPlanBuilder.swungTick(240, swing: 0.625) == 300)
+    #expect(ExportPlanBuilder.swungTick(300, swing: 0.625) == 345)
+    #expect(ExportPlanBuilder.swungTick(360, swing: 0.625) == 390)
+    #expect(ExportPlanBuilder.swungTick(480, swing: 0.625) == 480)
+
+    var project = SamplerProject(name: "NudgeRatchet", bpm: 120)
+    project.swing = 0.625
+    project.patterns[0].events = [
+        NoteEvent(pad: 0, tick: 300, duration: 250, velocity: 0.8, ratchet: 6),
+        NoteEvent(pad: 1, tick: 0, duration: 240, velocity: 0.0),
+    ]
+    let midi = try ProjectExporter.midiFile(
+        project, range: .pattern(project.patterns[0].id, loops: 1), padNames: [0: "Hat", 1: "Silent"]
+    )
+    let parsed = try parseMIDI(midi)
+    // Pad 1 had velocity 0 and should be skipped -> only tempo track + pad 0 track.
+    #expect(parsed.tracks.count == 2)
+    let track = parsed.tracks[1]
+    #expect(track.noteOns.count == 6)
+    #expect(track.noteOns.first?.tick == 345)
+    // Ensure consecutive ratchets never overlap (noteOff[i] <= noteOn[i+1]).
+    for i in 0..<(track.noteOns.count - 1) {
+        #expect(track.noteOffs[i].tick <= track.noteOns[i + 1].tick)
+    }
 }
 
 private struct MIDIParsedTrack {

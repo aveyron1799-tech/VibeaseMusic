@@ -184,6 +184,23 @@ private func feed(_ samples: [Float], to processor: CaptureProcessor) {
     monoProcessor.recordImmediately(takeID: 1)
     monoProcessor.process(mono)
     #expect(monoProcessor.copyCapturedSamples() == [0.1, -0.2, 0.3])
+
+    // 4-channel interface with mic on channel 0 must not be attenuated by unused channels 2..3.
+    let quadLayout = try #require(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | 4))
+    let quadFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: 48_000, interleaved: false, channelLayout: quadLayout
+    )
+    let quad = try #require(AVAudioPCMBuffer(pcmFormat: quadFormat, frameCapacity: 2))
+    quad.frameLength = 2
+    let quadData = try #require(quad.floatChannelData)
+    quadData[0][0] = 0.8; quadData[0][1] = 0.4
+    quadData[1][0] = 0.0; quadData[1][1] = 0.0
+    quadData[2][0] = 0.0; quadData[2][1] = 0.0
+    quadData[3][0] = 0.0; quadData[3][1] = 0.0
+    let quadProcessor = CaptureProcessor(sampleRate: 48_000, maximumDuration: 1)
+    quadProcessor.recordImmediately(takeID: 1)
+    quadProcessor.process(quad)
+    #expect(quadProcessor.copyCapturedSamples() == [0.4, 0.2])
 }
 
 @Test func recorderMeterTracksPeaksWrapsAndResets() {
