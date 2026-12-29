@@ -821,7 +821,7 @@ public final class SamplerSession {
 
     /// Stores the active region with its markers. Re-saves in place when editing a sample.
     @discardableResult
-    public func saveSample(name: String? = nil, tags: [String] = []) async -> SampleAsset? {
+    public func saveSample(name: String? = nil, tags: [String]? = nil) async -> SampleAsset? {
         guard let buffer = deck.buffer, let source = deck.source else { return nil }
         let region = deck.activeRegion
         let markers = deck.markers.filter { $0.frame > region.lowerBound && $0.frame < region.upperBound }
@@ -835,6 +835,7 @@ public final class SamplerSession {
                 asset.bpm = bpm ?? asset.bpm
                 asset.overview = waveform.overview(in: region, count: 96)
                 if let name { asset.name = name }
+                if let tags { asset.tags = tags }
             }
             post(.success, String(localized: "已更新采样"))
             return library.asset(id)
@@ -842,7 +843,7 @@ public final class SamplerSession {
         do {
             let asset = try await library.add(SampleDraft(
                 name: name ?? suggestedSampleName, source: source, buffer: buffer, region: region,
-                slices: markers, bpm: deck.tempo?.bpm, key: deck.key?.key, tags: tags,
+                slices: markers, bpm: deck.tempo?.bpm, key: deck.key?.key, tags: tags ?? [],
                 artworkData: deck.artworkData))
             post(.success, String(localized: "已存入唱片箱：\(asset.name)"))
             return asset

@@ -337,14 +337,8 @@ struct DeckToolBarView: View {
         let cleaned = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = cleaned.isEmpty ? nil : cleaned
         let tags = draftTags
-        let editingID = deck.editingAssetID
         showSavePopover = false
-        Task {
-            let saved = await session.saveSample(name: finalName, tags: tags)
-            if let editingID, saved != nil {
-                session.library.update(editingID) { $0.tags = tags }
-            }
-        }
+        Task { await session.saveSample(name: finalName, tags: tags) }
     }
 
     private var hairlineDivider: some View {

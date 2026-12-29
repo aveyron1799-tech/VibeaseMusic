@@ -774,6 +774,7 @@ final class ArrangeTimelineDocumentView: NSView {
     override func mouseUp(with event: NSEvent) {
         defer {
             interaction = .none
+            session.endGesture()
             updateInsertionIndicator(index: nil, isCopy: false)
             NSCursor.arrow.set()
             needsDisplay = true

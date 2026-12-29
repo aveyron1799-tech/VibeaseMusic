@@ -120,15 +120,16 @@ public final class SourceDeck {
 
     /// Frames are used as given; callers snap while dragging.
     public func select(_ range: Range<Int>?) {
+        let clamped = range?.clamped(to: 0..<max(frameCount, 0))
+        let next = clamped.flatMap { $0.count >= minimumSliceFrames ? $0 : nil }
+        if let clamped { cursor = clamped.lowerBound }
+        guard next != selection else { return }
         record("select")
-        guard let range else {
-            selection = nil
-            return
-        }
-        let clamped = range.clamped(to: 0..<max(frameCount, 0))
-        selection = clamped.count >= minimumSliceFrames ? clamped : nil
-        cursor = clamped.lowerBound
+        selection = next
     }
+
+    /// Closes the current undo step, so the next drag starts its own.
+    public func endGesture() { lastEdit = nil }
 
     /// Selects `beats` quarter notes from the nearest beat at or before `frame`.
     public func selectBeats(_ beats: Int, from frame: Int) {

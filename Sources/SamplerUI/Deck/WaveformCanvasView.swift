@@ -607,6 +607,9 @@ final class WaveformCanvasNSView: NSView {
         }
     }
 
+    private var playheadWasInView = true
+    private var lastTickVisible: Range<Double>?
+
     private func updatePlayheadNow() {
         let deckFrame = session.engine.status().deckFrame
         guard deckFrame >= 0, session.deck.frameCount > 0 else {
@@ -614,6 +617,8 @@ final class WaveformCanvasNSView: NSView {
             CATransaction.setDisableActions(true)
             playheadLayer.isHidden = true
             CATransaction.commit()
+            playheadWasInView = true
+            lastTickVisible = nil
             if soundingSliceIndex != nil {
                 soundingSliceIndex = nil
                 layoutActiveSliceLayer()
@@ -622,17 +627,16 @@ final class WaveformCanvasNSView: NSView {
             return
         }
 
-        // Auto-follow when the playhead leaves the visible window (never fight an active drag).
-        if case .none = dragMode {
+        // Turn the page only when the playhead ran out of view by itself. If the user scrolled
+        // it out of view, leave them there until it comes back.
+        if case .none = dragMode, !visible.contains(deckFrame), playheadWasInView,
+           lastTickVisible == nil || lastTickVisible == visible {
             let span = visible.upperBound - visible.lowerBound
-            let total = Double(session.deck.frameCount)
-            if span < total - 1 {
-                if deckFrame > visible.upperBound || deckFrame < visible.lowerBound {
-                    let targetLower = deckFrame - span * 0.12
-                    viewport.setVisible(targetLower..<(targetLower + span), in: session.deck)
-                }
-            }
+            let targetLower = deckFrame - span * 0.12
+            viewport.setVisible(targetLower..<(targetLower + span), in: session.deck)
         }
+        playheadWasInView = visible.contains(deckFrame)
+        lastTickVisible = visible
 
         // Update sounding slice highlight only when the slice index actually changes.
         let frameInt = Int(deckFrame)
@@ -994,6 +998,7 @@ final class WaveformCanvasNSView: NSView {
         }
 
         dragMode = .none
+        deck.endGesture()
         updateDisplayLinkActivity()
         updateHover(at: point, modifiers: mods)
     }

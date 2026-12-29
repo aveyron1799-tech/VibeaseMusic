@@ -97,6 +97,8 @@ struct SKSegmented<Value: Hashable>: View {
         .padding(2)
         .skWell(radius: SK.keyRadius + 1)
         .fixedSize()
+        // A label set by the caller names the group; without this it replaces every key's own.
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -164,8 +166,8 @@ struct SKReadout: View {
 
     private func commit() {
         isTyping = false
-        let digits = text.filter { $0.isNumber || $0 == "." || $0 == "-" }
-        if let typed = Double(digits) { onChange(min(max(typed, range.lowerBound), range.upperBound)) }
+        // The formatted text may carry a unit or a placeholder around what was typed.
+        if let match = text.firstMatch(of: #/-?\d+(?:\.\d+)?/#), let typed = Double(match.output) { onChange(min(max(typed, range.lowerBound), range.upperBound)) }
     }
 }
 
