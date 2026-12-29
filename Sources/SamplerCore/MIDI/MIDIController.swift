@@ -77,7 +77,12 @@ public final class MIDIController {
     public private(set) var programName: String?
     public private(set) var map: MIDIMap?
     /// While set, the next message from the device is bound to this control.
-    public var learnTarget: MIDITarget?
+    public var learnTarget: MIDITarget? {
+        didSet {
+            guard !syncingState else { return }
+            engine.setLearnTarget(learnTarget)
+        }
+    }
     public private(set) var hasCustomBindings = false
 
     /// Called on the CoreMIDI thread before `onEvent`. Used to start voices without a main-thread hop.
@@ -85,9 +90,76 @@ public final class MIDIController {
     /// Called on the main actor, in order.
     @ObservationIgnored public var onEvent: ((MIDIControlEvent) -> Void)?
 
-    public init(defaults: UserDefaults = .standard) {}
+    @ObservationIgnored private let engine: MIDIEngine
+    @ObservationIgnored private var syncingState = false
 
-    public func start() {}
-    public func stop() {}
-    public func resetBindings() {}
+    public init(defaults: UserDefaults = .standard) {
+        let engine = MIDIEngine(defaults: defaults)
+        self.engine = engine
+        engine.configure(
+            realtime: { [weak self] in self?.realtimeHandler },
+            drainScheduler: { [weak self] in self?.scheduleMainDrain() }
+        )
+    }
+
+    deinit {
+        engine.shutdown()
+    }
+
+    public func start() {
+        engine.start()
+        syncStateFromEngine()
+    }
+
+    public func stop() {
+        engine.stop()
+        syncStateFromEngine()
+    }
+
+    public func resetBindings() {
+        engine.resetBindings()
+        syncStateFromEngine()
+    }
+
+    @discardableResult
+    func connectForTesting(sourceName: String) -> Bool {
+        let connected = engine.connectForTesting(sourceName: sourceName)
+        syncStateFromEngine()
+        return connected
+    }
+
+    private nonisolated func scheduleMainDrain() {
+        Task { @MainActor [weak self] in
+            self?.drainMainEvents()
+        }
+    }
+
+    private func drainMainEvents() {
+        while true {
+            let (events, needsStateSync) = engine.takePendingMainEvents()
+            if events.isEmpty, !needsStateSync { break }
+            for event in events {
+                onEvent?(event)
+            }
+            if needsStateSync {
+                syncStateFromEngine()
+            }
+        }
+    }
+
+    private func syncStateFromEngine() {
+        let snapshot = engine.snapshot()
+        if devices != snapshot.devices { devices = snapshot.devices }
+        if activeDevice != snapshot.activeDevice { activeDevice = snapshot.activeDevice }
+        if programName != snapshot.programName { programName = snapshot.programName }
+        if map != snapshot.map { map = snapshot.map }
+        if hasCustomBindings != snapshot.hasCustomBindings {
+            hasCustomBindings = snapshot.hasCustomBindings
+        }
+        if learnTarget != snapshot.learnTarget {
+            syncingState = true
+            learnTarget = snapshot.learnTarget
+            syncingState = false
+        }
+    }
 }
