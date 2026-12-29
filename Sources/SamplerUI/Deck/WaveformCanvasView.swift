@@ -516,11 +516,11 @@ final class WaveformCanvasNSView: NSView {
         selectionLeftHandle.isHidden = !showLeft
         if showLeft {
             selectionLeftEdge.frame = CGRect(x: sx0, y: waveTop, width: onePx, height: waveHeight)
-            let handleY = DeckFormatting.snapPixel(waveTop + waveHeight * 0.5 - 12, scale: scale)
-            let handleRect = CGRect(x: sx0 - 3, y: handleY, width: 7, height: 24)
+            let handleY = DeckFormatting.snapPixel(waveTop + waveHeight * 0.5 - 10, scale: scale)
+            let handleRect = CGRect(x: sx0 - 2, y: handleY, width: 5, height: 20)
             selectionLeftHandle.frame = handleRect
             selectionLeftHandle.path = CGPath(roundedRect: CGRect(origin: .zero, size: handleRect.size),
-                                              cornerWidth: 2, cornerHeight: 2, transform: nil)
+                                              cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
             selectionLeftHandle.fillColor = (hoveredEdge == -1 ? NSColor(hex: 0xF3EBDC) : NSColor(hex: 0xEC4949)).cgColor
         }
 
@@ -528,11 +528,11 @@ final class WaveformCanvasNSView: NSView {
         selectionRightHandle.isHidden = !showRight
         if showRight {
             selectionRightEdge.frame = CGRect(x: sx1 - onePx, y: waveTop, width: onePx, height: waveHeight)
-            let handleY = DeckFormatting.snapPixel(waveTop + waveHeight * 0.5 - 12, scale: scale)
-            let handleRect = CGRect(x: sx1 - 4, y: handleY, width: 7, height: 24)
+            let handleY = DeckFormatting.snapPixel(waveTop + waveHeight * 0.5 - 10, scale: scale)
+            let handleRect = CGRect(x: sx1 - 3, y: handleY, width: 5, height: 20)
             selectionRightHandle.frame = handleRect
             selectionRightHandle.path = CGPath(roundedRect: CGRect(origin: .zero, size: handleRect.size),
-                                               cornerWidth: 2, cornerHeight: 2, transform: nil)
+                                               cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
             selectionRightHandle.fillColor = (hoveredEdge == 1 ? NSColor(hex: 0xF3EBDC) : NSColor(hex: 0xEC4949)).cgColor
         }
     }

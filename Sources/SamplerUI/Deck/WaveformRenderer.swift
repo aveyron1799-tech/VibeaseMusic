@@ -265,7 +265,7 @@ enum WaveformRenderer {
 
         let dbAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular),
-            .foregroundColor: NSColor(srgbRed: 0.937, green: 0.918, blue: 0.882, alpha: 0.17),
+            .foregroundColor: NSColor(srgbRed: 0.937, green: 0.918, blue: 0.882, alpha: 0.24),
         ]
         if waveHeight >= 110 {
             let yMinus6 = snap(midY - 0.5 * halfH)

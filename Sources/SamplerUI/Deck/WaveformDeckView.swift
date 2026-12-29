@@ -217,6 +217,9 @@ private struct VisibleSyncBridge: View {
         let range = deck.visible
         Color.clear
             .frame(width: 0, height: 0)
+            .onAppear {
+                viewport.syncFromDeck(deck)
+            }
             .onChange(of: range) { _, _ in
                 viewport.syncFromDeck(deck)
             }

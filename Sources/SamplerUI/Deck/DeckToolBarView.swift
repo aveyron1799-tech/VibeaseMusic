@@ -93,12 +93,19 @@ struct DeckToolBarView: View {
                 }
             )
 
-            DeckMenuKey(title: "等分", help: "把当前选区（或全曲）等分为指定数量的切片", isEnabled: !controlsDisabled) {
-                ForEach([4, 8, 16, 32], id: \.self) { count in
-                    Button("等分 \(count) 份") {
-                        deck.sliceEqually(count)
+            DeckPopupMenuKey(
+                items: {
+                    [4, 8, 16, 32].map { count in
+                        DeckMenuItem(title: String(localized: "等分 \(count) 份")) {
+                            deck.sliceEqually(count)
+                        }
                     }
-                }
+                },
+                isEnabled: !controlsDisabled,
+                help: "把当前选区（或全曲）等分为指定数量的切片",
+                accessibilityLabel: "等分切片"
+            ) {
+                Text("等分")
             }
 
             SKIconKey(systemName: "trash", help: "清除所有切片标记", size: 11.5) {
@@ -112,17 +119,20 @@ struct DeckToolBarView: View {
 
     private var beatSelectMenu: some View {
         let canSelectBeats = !controlsDisabled && (deck.tempo?.bpm ?? 0) > 0
-        return DeckMenuKey(
-            title: "选拍",
-            help: canSelectBeats ? "从当前光标处按 BPM 选取整拍长度" : "需要已知 BPM 才能按拍选取",
-            isEnabled: canSelectBeats
-        ) {
-            ForEach([1, 2, 4, 8], id: \.self) { beats in
-                Button("选取 \(beats) 拍") {
-                    deck.selectBeats(beats, from: deck.cursor)
-                    session.deckSelectionChanged()
+        return DeckPopupMenuKey(
+            items: {
+                [1, 2, 4, 8].map { beats in
+                    DeckMenuItem(title: String(localized: "选取 \(beats) 拍")) {
+                        deck.selectBeats(beats, from: deck.cursor)
+                        session.deckSelectionChanged()
+                    }
                 }
-            }
+            },
+            isEnabled: canSelectBeats,
+            help: canSelectBeats ? "从当前光标处按 BPM 选取整拍长度" : "需要已知 BPM 才能按拍选取",
+            accessibilityLabel: "按拍选取"
+        ) {
+            Text("选拍")
         }
     }
 
@@ -342,54 +352,6 @@ struct DeckToolBarView: View {
             .fill(SK.hairline)
             .frame(width: 1, height: 16)
             .accessibilityHidden(true)
-    }
-}
-
-// MARK: - Hardware-Styled Menu Key
-
-/// Native macOS popup menu wrapped in the sampler's SKKey hardware material so no default
-/// system bezel leaks onto the device panel.
-private struct DeckMenuKey<Content: View>: View {
-    let title: LocalizedStringKey
-    let help: LocalizedStringKey
-    var isEnabled: Bool = true
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        Menu {
-            content
-        } label: {
-            HStack(spacing: 4) {
-                Text(title)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(isEnabled ? SK.inkSecondary : SK.inkDisabled)
-            }
-            .font(SK.label)
-            .foregroundStyle(isEnabled ? SK.ink.opacity(0.86) : SK.inkDisabled)
-            .padding(.horizontal, 9)
-            .frame(height: SK.keyHeight)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: SK.keyRadius, style: .continuous)
-                shape
-                    .fill(LinearGradient(colors: [SK.keyTop, SK.keyBottom], startPoint: .top, endPoint: .bottom))
-                    .overlay {
-                        shape.strokeBorder(
-                            LinearGradient(colors: [.white.opacity(0.13), .clear], startPoint: .top, endPoint: .bottom),
-                            lineWidth: 1
-                        )
-                    }
-                    .overlay { shape.stroke(SK.seam, lineWidth: 1) }
-                    .shadow(color: .black.opacity(0.4), radius: 1.5, y: 1.5)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: SK.keyRadius, style: .continuous))
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(!isEnabled)
-        .help(help)
-        .accessibilityLabel(title)
     }
 }
 

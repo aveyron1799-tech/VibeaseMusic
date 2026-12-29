@@ -104,7 +104,9 @@ final class DeckOverviewNSView: NSView {
         guard let root = layer else { return }
 
         waveformLayer.contentsGravity = .resize
-        selectionLayer.backgroundColor = NSColor(hex: 0xEC4949).withAlphaComponent(0.20).cgColor
+        selectionLayer.backgroundColor = NSColor(hex: 0xEC4949).withAlphaComponent(0.18).cgColor
+        selectionLayer.borderColor = NSColor(hex: 0xEC4949).withAlphaComponent(0.6).cgColor
+        selectionLayer.borderWidth = 1
         selectionLayer.isHidden = true
 
         markersLayer.strokeColor = NSColor(hex: 0xF2A65A).withAlphaComponent(0.45).cgColor

@@ -111,10 +111,6 @@ struct DeckHeaderView: View {
                 Text("波形台")
                     .font(SK.moduleTitle)
                     .foregroundStyle(SK.inkSecondary)
-                Text("拖入音频文件或载入当前歌曲")
-                    .font(SK.caption)
-                    .foregroundStyle(SK.inkTertiary)
-                    .lineLimit(1)
             }
         }
         .accessibilityElement(children: .combine)
@@ -161,7 +157,7 @@ struct DeckHeaderView: View {
                 width: 46,
                 accessibilityLabel: "源音频速度",
                 format: { val in
-                    tempo == nil ? "---.-" : String(format: "%.1f", val)
+                    tempo == nil ? "——" : String(format: "%.1f", val)
                 },
                 onChange: { newVal in
                     let rounded = (newVal * 10).rounded() / 10

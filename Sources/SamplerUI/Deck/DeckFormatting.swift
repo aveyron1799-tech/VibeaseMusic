@@ -95,13 +95,13 @@ enum WaveformColors {
     static let midRGB: (Float, Float, Float) = (0.949, 0.651, 0.353)
     static let highRGB: (Float, Float, Float) = (0.953, 0.922, 0.863)
 
-    /// Blends low/mid/high energies into a linear sRGB triple. High bands are perceptually boosted
-    /// because music energy rolls off steeply with frequency.
+    /// Blends low/mid/high energies into an sRGB triple. Mid and high bands are perceptually
+    /// boosted and contrast-shaped so kicks read red, snares/vocals amber, and hi-hats ivory.
     @inline(__always)
     static func blendedRGB(low: Float, mid: Float, high: Float) -> (r: Float, g: Float, b: Float) {
-        let wl = powf(max(low, 0) * 1.0, 1.35)
-        let wm = powf(max(mid, 0) * 1.55, 1.35)
-        let wh = powf(max(high, 0) * 2.85, 1.35)
+        let wl = powf(max(low, 0) * 1.0, 1.75)
+        let wm = powf(max(mid, 0) * 2.15, 1.75)
+        let wh = powf(max(high, 0) * 4.2, 1.75)
         let sum = wl + wm + wh
         guard sum > 1e-6 else { return midRGB }
         let inv = 1 / sum
@@ -123,21 +123,21 @@ enum WaveformColors {
         return cr | (cg << 8) | (cb << 16) | (alpha << 24)
     }
 
-    /// Peak envelope colour: rich band hue, slightly restrained so the RMS core reads brighter.
+    /// Peak envelope colour: darker, restrained hue so the inner RMS core clearly glows brighter.
     @inline(__always)
     static func peakPixel(low: Float, mid: Float, high: Float) -> UInt32 {
         let c = blendedRGB(low: low, mid: mid, high: high)
-        return packPremultiplied(r: c.r * 0.72, g: c.g * 0.72, b: c.b * 0.72, a: 0.86)
+        return packPremultiplied(r: c.r * 0.62, g: c.g * 0.58, b: c.b * 0.58, a: 0.84)
     }
 
-    /// Luminous RMS core colour: full saturation lifted gently toward warm ivory.
+    /// Luminous RMS core colour: vivid saturated band hue with a crisp warm lift.
     @inline(__always)
     static func rmsPixel(low: Float, mid: Float, high: Float) -> UInt32 {
         let c = blendedRGB(low: low, mid: mid, high: high)
-        let lift: Float = 0.24
-        let r = c.r + (0.98 - c.r) * lift
-        let g = c.g + (0.96 - c.g) * lift
-        let b = c.b + (0.91 - c.b) * lift
+        let lift: Float = 0.14
+        let r = min(c.r * 1.08 + (0.98 - c.r) * lift, 1)
+        let g = min(c.g * 1.06 + (0.95 - c.g) * lift, 1)
+        let b = min(c.b * 1.02 + (0.89 - c.b) * lift, 1)
         return packPremultiplied(r: r, g: g, b: b, a: 1.0)
     }
 

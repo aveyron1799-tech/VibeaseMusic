@@ -62,7 +62,7 @@ struct DeckRecorderView: View {
             // Status lamp + text
             HStack(spacing: 6) {
                 SKLamp(
-                    isOn: state == .recording || state == .armed || (error == nil && state == .monitoring),
+                    isOn: error != nil || state == .recording || state == .armed || state == .monitoring,
                     color: statusLampColor
                 )
                 Text(statusText)
@@ -99,7 +99,7 @@ struct DeckRecorderView: View {
                     .font(Font.system(size: 13, weight: .medium, design: .monospaced))
                     .foregroundStyle(state == .recording ? SK.accent : SK.ivory)
                     .frame(width: 62, alignment: .trailing)
-                Text("/ \(DeckFormatting.duration(MicRecorder.maximumDuration))")
+                Text("/ \(String(format: "%02d:%02d", Int(MicRecorder.maximumDuration) / 60, Int(MicRecorder.maximumDuration) % 60))")
                     .font(SK.readout)
                     .foregroundStyle(SK.inkTertiary)
                     .fixedSize()
@@ -187,57 +187,45 @@ struct DeckRecorderView: View {
         let selectedName = recorder.devices.first(where: { $0.id == recorder.selectedDeviceID })?.name
             ?? recorder.devices.first?.name
             ?? String(localized: "默认输入设备")
+        let isBusy = recorder.state == .armed || recorder.state == .recording
 
-        return Menu {
-            if recorder.devices.isEmpty {
-                Text("未检测到录音输入设备")
-            } else {
-                ForEach(recorder.devices) { device in
-                    Button {
-                        selectDevice(device.id)
-                    } label: {
-                        HStack {
-                            Text(device.name)
-                            if device.id == recorder.selectedDeviceID {
-                                Image(systemName: "checkmark")
-                            }
-                        }
+        return DeckPopupMenuKey(
+            items: {
+                var entries: [DeckMenuItem] = []
+                if recorder.devices.isEmpty {
+                    entries.append(DeckMenuItem(title: String(localized: "未检测到录音输入设备"), isEnabled: false) {})
+                } else {
+                    for device in recorder.devices {
+                        entries.append(DeckMenuItem(
+                            title: device.name,
+                            isSelected: device.id == recorder.selectedDeviceID
+                        ) {
+                            selectDevice(device.id)
+                        })
                     }
                 }
-            }
-            Divider()
-            Button("刷新设备列表") {
-                recorder.refreshDevices()
-                Task { await beginMonitoring() }
-            }
-        } label: {
+                entries.append(.separator())
+                entries.append(DeckMenuItem(title: String(localized: "刷新设备列表")) {
+                    recorder.refreshDevices()
+                    Task { await beginMonitoring() }
+                })
+                return entries
+            },
+            isEnabled: !isBusy,
+            padding: 8,
+            help: "选择录音输入设备",
+            accessibilityLabel: "输入设备",
+            accessibilityValue: selectedName
+        ) {
             HStack(spacing: 5) {
                 Image(systemName: "mic")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(SK.inkSecondary)
                 Text(selectedName)
-                    .font(SK.label)
-                    .foregroundStyle(SK.ink.opacity(0.9))
                     .lineLimit(1)
                     .frame(maxWidth: 160, alignment: .leading)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(SK.inkSecondary)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: SK.keyHeight)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: SK.keyRadius, style: .continuous)
-                shape
-                    .fill(LinearGradient(colors: [SK.keyTop, SK.keyBottom], startPoint: .top, endPoint: .bottom))
-                    .overlay { shape.stroke(SK.seam, lineWidth: 1) }
             }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .help("选择录音输入设备")
-        .accessibilityLabel("输入设备")
-        .accessibilityValue(selectedName)
     }
 
     // MARK: - Permission / Device Error Overlay
@@ -384,7 +372,7 @@ private final class RecorderCanvasNSView: NSView {
 
     private static let minDb: Double = -60
     private static let maxDb: Double = 0
-    private static let meterAreaHeight: CGFloat = 38
+    private static let meterAreaHeight: CGFloat = 42
 
     init(recorder: MicRecorder) {
         self.recorder = recorder
@@ -656,7 +644,7 @@ private final class RecorderCanvasNSView: NSView {
         ctx.fillPath()
 
         // Threshold numeric badge right beside the handle
-        let label = "阈值 \(DeckFormatting.decibels(thresholdDb))"
+        let label = String(localized: "阈值 \(DeckFormatting.decibels(thresholdDb))")
         let threshAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium),
             .foregroundColor: handleColor,
