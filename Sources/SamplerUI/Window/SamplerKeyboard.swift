@@ -36,9 +36,11 @@ public final class SamplerKeyboard {
         guard !event.isARepeat else { return event.keyCode == 49 }
         switch event.keyCode {
         case 49: session.togglePlay()                    // Space
-        case 36: session.toggleRecord()                  // Return
-        case 48: session.toggleDeck()                    // Tab
-        case 51, 117: session.clearPattern(pad: session.selectedPad) // Delete
+        // On the other pages Return and Delete belong to the selected record or section.
+        case 36 where session.page == .workbench: session.toggleRecord()
+        case 48 where session.page == .workbench: session.toggleDeck() // Tab
+        case 51 where session.page == .workbench, 117 where session.page == .workbench:
+            session.clearPattern(pad: session.selectedPad)
         case 122: session.page = .workbench              // F1
         case 120: session.page = .arrange                // F2
         case 99: session.page = .crate                   // F3

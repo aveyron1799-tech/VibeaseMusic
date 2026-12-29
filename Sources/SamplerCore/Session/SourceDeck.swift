@@ -45,6 +45,7 @@ public final class SourceDeck {
     @ObservationIgnored private var lastEdit: (key: String, at: Date)?
     public private(set) var canUndo = false
     public private(set) var canRedo = false
+    @ObservationIgnored var onNewEdit: (() -> Void)?
 
     public init() {}
 
@@ -96,6 +97,7 @@ public final class SourceDeck {
         future.removeAll()
         canUndo = true
         canRedo = false
+        onNewEdit?()
     }
 
     public func undo() {

@@ -96,6 +96,7 @@ struct SKSegmented<Value: Hashable>: View {
         }
         .padding(2)
         .skWell(radius: SK.keyRadius + 1)
+        .fixedSize()
     }
 }
 

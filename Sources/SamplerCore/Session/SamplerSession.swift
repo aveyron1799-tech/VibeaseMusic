@@ -34,6 +34,10 @@ public final class SamplerSession {
     @ObservationIgnored private var history: [SamplerProject] = []
     @ObservationIgnored private var future: [SamplerProject] = []
     @ObservationIgnored private var lastEdit: (key: String, at: Date)?
+    /// Which editor each undo step belongs to, so ⌘Z walks back through both in order.
+    private enum EditScope { case project, deck }
+    @ObservationIgnored private var editOrder: [EditScope] = []
+    @ObservationIgnored private var undoneOrder: [EditScope] = []
 
     // MARK: Interface state
 
@@ -96,6 +100,7 @@ public final class SamplerSession {
         let project = project ?? SamplerProject(name: String(localized: "未命名工程"))
         self.project = project
         selectedPatternID = project.patterns[0].id
+        deck.onNewEdit = { [weak self] in self?.noteEdit(.deck) }
         connectMIDI()
     }
 
@@ -161,6 +166,7 @@ public final class SamplerSession {
         if !merges {
             history.append(project)
             if history.count > 200 { history.removeFirst() }
+            noteEdit(.project)
         }
         future.removeAll()
         lastEdit = key.map { ($0, now) }
@@ -180,6 +186,40 @@ public final class SamplerSession {
         history.append(project)
         lastEdit = nil
         apply(next)
+    }
+
+    private func noteEdit(_ scope: EditScope) {
+        editOrder.append(scope)
+        if editOrder.count > 400 { editOrder.removeFirst() }
+        undoneOrder.removeAll()
+    }
+
+    /// Closes the current undo step. Call when a stroke or drag ends, so the next one starts
+    /// its own step even if it follows at once.
+    public func endGesture() { lastEdit = nil }
+
+    public var canUndoAny: Bool { canUndo || deck.canUndo }
+    public var canRedoAny: Bool { canRedo || deck.canRedo }
+
+    /// Undoes the most recent change, whether it was made on the bench or in the project.
+    public func undoLatest() {
+        while let scope = editOrder.popLast() {
+            guard scope == .deck ? deck.canUndo : canUndo else { continue }
+            scope == .deck ? deck.undo() : undo()
+            undoneOrder.append(scope)
+            return
+        }
+        if canUndo { undo() } else if deck.canUndo { deck.undo() }
+    }
+
+    public func redoLatest() {
+        while let scope = undoneOrder.popLast() {
+            guard scope == .deck ? deck.canRedo : canRedo else { continue }
+            scope == .deck ? deck.redo() : redo()
+            editOrder.append(scope)
+            return
+        }
+        if canRedo { redo() } else if deck.canRedo { deck.redo() }
     }
 
     private func apply(_ next: SamplerProject) {
@@ -997,7 +1037,11 @@ public final class SamplerSession {
     /// Set by the crate while it is on screen, so knobs and pads browse records there.
     @ObservationIgnored public var crateControl: ((MIDIControlEvent) -> Bool)?
 
+    /// Fires for every message from the controller, knobs and joystick included.
+    @ObservationIgnored public var onMIDIActivity: (() -> Void)?
+
     private func handleMIDI(_ event: MIDIControlEvent) {
+        if event != .disconnected { onMIDIActivity?() }
         if page == .crate, crateControl?(event) == true { return }
         switch event {
         case .padDown(let index, _):

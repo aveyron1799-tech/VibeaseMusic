@@ -4,8 +4,9 @@ import SamplerUI
 import SwiftUI
 
 /// Usage: swift run SamplerPlayground [--page workbench|arrange|crate] [--size 1400x880]
-///        [--load] [--play] [--deck] [--snapshot out.png] [--delay seconds]
-/// `--snapshot` captures the real window and quits.
+///        [--pad 0...63] [--load | --file song.mp3] [--play] [--deck] [--snapshot out.png] [--delay seconds]
+/// `--file` loads real audio and prints how long each stage took. `--snapshot` captures the
+/// real window and quits.
 @main
 @MainActor
 struct Playground {
@@ -34,6 +35,7 @@ final class PlaygroundDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         let session = DemoData.session()
         self.session = session
+        if let pad = value("--pad").flatMap({ Int($0) }) { session.selectPad(pad) }
         if let page = value("--page").flatMap(SamplerPage.init) { session.page = page }
         let size = value("--size")?.split(separator: "x").compactMap { Double($0) } ?? []
         let frame = CGSize(width: size.first ?? SK.defaultWindow.width, height: size.last ?? SK.defaultWindow.height)
@@ -49,6 +51,19 @@ final class PlaygroundDelegate: NSObject, NSApplicationDelegate {
         }
         Task {
             await session.activate()
+            if let path = value("--file") {
+                let clock = ContinuousClock(), start = clock.now
+                session.loadFile(URL(fileURLWithPath: path))
+                while session.deck.phase != .ready {
+                    if case .failed(let reason) = session.deck.phase { print("failed: \(reason)"); exit(1) }
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                print("waveform ready after \(start.duration(to: clock.now)), \(session.deck.frameCount) frames at \(session.deck.sampleRate) Hz")
+                while session.deck.onsets.isEmpty, start.duration(to: clock.now) < .seconds(12) { try? await Task.sleep(for: .milliseconds(5)) }
+                print("onsets \(session.deck.onsets.count) after \(start.duration(to: clock.now))")
+                while session.deck.tempo == nil || session.deck.key == nil, start.duration(to: clock.now) < .seconds(20) { try? await Task.sleep(for: .milliseconds(5)) }
+                print("tempo \(session.deck.tempo?.bpm ?? 0) (\(session.deck.tempo?.confidence ?? 0)), key \(session.deck.key?.key.name ?? "-") after \(start.duration(to: clock.now))")
+            }
             if arguments.contains("--load") {
                 session.loadCurrentSong()
                 while session.deck.phase != .ready { try? await Task.sleep(for: .milliseconds(50)) }

@@ -21,6 +21,7 @@ struct PadInspectorView: View {
                 SKSegmented(options: KnobPage.allCases, selection: Bindable(session).knobPage, light: SK.amber) { $0.title }
             }
             .frame(height: SK.keyHeight)
+            PadSampleStrip(session: session)
             knobs(isEnabled: session.knobPage == .master || !settings.isEmpty)
             switches(pad: pad, settings: settings)
                 .disabled(settings.isEmpty)
@@ -30,7 +31,7 @@ struct PadInspectorView: View {
     }
 
     private func knobs(isEnabled: Bool) -> some View {
-        Grid(horizontalSpacing: 4, verticalSpacing: 10) {
+        Grid(horizontalSpacing: 4, verticalSpacing: 6) {
             ForEach(0..<2, id: \.self) { row in
                 GridRow {
                     ForEach(session.knobPage.parameters[(row * 4)..<(row * 4 + 4)]) { parameter in
@@ -44,8 +45,9 @@ struct PadInspectorView: View {
                 }
             }
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 8)
         .padding(.horizontal, 6)
+        .frame(maxHeight: .infinity)
         .skWell()
     }
 
