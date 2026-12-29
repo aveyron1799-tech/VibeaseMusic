@@ -36,8 +36,10 @@ enum ExportPlanBuilder {
     static let seed: UInt64 = 0x5653_3136_4558_5054
 
     static func build(_ project: SamplerProject, range: ExportRequest.Range) throws -> ExportPlan {
-        guard project.bpm > 0, project.bpm.isFinite else { throw ExportError.nothingToRender }
-        let patterns = resolvedPatterns(project)
+        guard project.bpm.isFinite, SamplerConstants.bpmRange.contains(project.bpm) else {
+            throw ExportError.nothingToRender
+        }
+        let patterns = Array(resolvedPatterns(project).prefix(SamplerConstants.maxPatterns))
         switch range {
         case .pattern(let id, let loops):
             guard let slot = project.patternIndex(id), loops > 0, loops <= Int(UInt32.max),
@@ -99,15 +101,23 @@ enum ExportPlanBuilder {
     }
 
     static func swungTick(_ tick: Int, swing: Double) -> Int {
-        let clamped = min(max(swing, SamplerConstants.swingRange.lowerBound),
+        guard tick >= 0 else { return tick }
+        let clamped = min(max(swing.isFinite ? swing : 0.5, SamplerConstants.swingRange.lowerBound),
                           SamplerConstants.swingRange.upperBound)
-        let sixteenth = SamplerConstants.ppq / 4
-        guard tick >= 0, tick % sixteenth == 0 else { return tick }
-        let step = tick / sixteenth
-        // The second sixteenth in each eighth-note pair is delayed.
-        guard step % 2 == 1 else { return tick }
-        let amount = (clamped - 0.5) / 0.25
-        return tick + Int((amount * Double(sixteenth / 2)).rounded())
+        // Matches SamplerDSP piecewise-linear swing inside each 8th-note pair (480 ticks):
+        // [0..240] stretches to [0..swing*480], [240..480] compresses to [swing*480..480].
+        let pair = SamplerConstants.ppq / 2
+        let half = pair / 2
+        let base = (tick / pair) * pair
+        let rem = Double(tick % pair)
+        let mid = clamped * Double(pair)
+        let mapped: Double
+        if rem <= Double(half) {
+            mapped = rem * (mid / Double(half))
+        } else {
+            mapped = mid + (rem - Double(half)) * ((Double(pair) - mid) / Double(half))
+        }
+        return base + Int(mapped.rounded())
     }
 }
 

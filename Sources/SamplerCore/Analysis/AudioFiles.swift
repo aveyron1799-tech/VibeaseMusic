@@ -33,22 +33,46 @@ public enum AudioFiles {
             throw AudioFileError.unreadable(url.lastPathComponent)
         }
         let format = file.processingFormat
-        let expected = Int(file.length)
-        guard expected > 0, let chunk = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 65_536) else {
+        let expected = max(Int(file.length), 0)
+        guard format.sampleRate.isFinite, format.sampleRate > 0,
+              format.channelCount > 0,
+              let chunk = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 65_536) else {
             throw AudioFileError.empty
         }
         let channels = min(Int(format.channelCount), 2)
-        return try SampleBuffer(frameCount: expected, sampleRate: format.sampleRate, channelCount: channels) { l, r in
-            var written = 0
-            while written < expected {
-                try Task.checkCancellation()
-                try file.read(into: chunk, frameCount: min(65_536, AVAudioFrameCount(expected - written)))
-                let count = Int(chunk.frameLength)
-                guard count > 0, let data = chunk.floatChannelData else { break }
-                l.advanced(by: written).update(from: data[0], count: count)
-                if channels == 2 { r.advanced(by: written).update(from: data[1], count: count) }
-                written += count
-                progress?(Double(written) / Double(expected))
+        var leftSamples: [Float] = []
+        var rightSamples: [Float] = []
+        if expected > 0 {
+            leftSamples.reserveCapacity(expected)
+            if channels == 2 { rightSamples.reserveCapacity(expected) }
+        }
+        while true {
+            try Task.checkCancellation()
+            chunk.frameLength = 0
+            do {
+                try file.read(into: chunk, frameCount: 65_536)
+            } catch {
+                // AVAudioFile throws at EOF on some compressed streams after returning final frames.
+                if !leftSamples.isEmpty { break }
+                throw AudioFileError.unreadable(url.lastPathComponent)
+            }
+            let count = Int(chunk.frameLength)
+            guard count > 0, let data = chunk.floatChannelData else { break }
+            leftSamples.append(contentsOf: UnsafeBufferPointer(start: data[0], count: count))
+            if channels == 2 {
+                rightSamples.append(contentsOf: UnsafeBufferPointer(start: data[1], count: count))
+            }
+            if expected > 0 {
+                progress?(min(1, Double(leftSamples.count) / Double(expected)))
+            }
+        }
+        let totalFrames = leftSamples.count
+        guard totalFrames > 0 else { throw AudioFileError.empty }
+        progress?(1)
+        return SampleBuffer(frameCount: totalFrames, sampleRate: format.sampleRate, channelCount: channels) { l, r in
+            leftSamples.withUnsafeBufferPointer { l.update(from: $0.baseAddress!, count: totalFrames) }
+            if channels == 2 {
+                rightSamples.withUnsafeBufferPointer { r.update(from: $0.baseAddress!, count: totalFrames) }
             }
         }
     }
@@ -68,12 +92,17 @@ enum PCMWAV {
         guard bitDepth == 16 || bitDepth == 24 else {
             throw AudioFileError.unreadable("\(bitDepth) bit")
         }
-        guard !range.isEmpty, buffer.sampleRate > 0 else { throw AudioFileError.empty }
+        guard !range.isEmpty, buffer.sampleRate.isFinite, buffer.sampleRate > 0 else { throw AudioFileError.empty }
         let channels = buffer.channelCount
         let bytesPerSample = bitDepth / 8
         let blockAlign = channels * bytesPerSample
-        let byteRate = UInt32((buffer.sampleRate * Double(blockAlign)).rounded())
-        let dataSize = range.count * blockAlign
+        let rawByteRate = (buffer.sampleRate * Double(blockAlign)).rounded()
+        let (dataSize, overflow) = range.count.multipliedReportingOverflow(by: blockAlign)
+        guard !overflow, dataSize <= Int(UInt32.max - 36),
+              rawByteRate.isFinite, rawByteRate > 0, rawByteRate <= Double(UInt32.max) else {
+            throw AudioFileError.unreadable(url.lastPathComponent)
+        }
+        let byteRate = UInt32(rawByteRate)
         let fileManager = FileManager.default
         let directory = url.deletingLastPathComponent()
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -97,15 +126,27 @@ enum PCMWAV {
             var rightChunk = [Float](repeating: 0, count: chunkFrames)
             var quantizedL = [Int32](repeating: 0, count: chunkFrames)
             var quantizedR = [Int32](repeating: 0, count: chunkFrames)
+            var byteBuffer = [UInt8](repeating: 0, count: chunkFrames * blockAlign)
             var position = range.lowerBound
             while position < range.upperBound {
+                try Task.checkCancellation()
                 let count = min(chunkFrames, range.upperBound - position)
                 leftChunk.withUnsafeMutableBufferPointer { destination in
-                    destination.baseAddress!.update(from: buffer.left + position, count: count)
+                    let dst = destination.baseAddress!
+                    let src = buffer.left + position
+                    for i in 0..<count {
+                        let s = src[i]
+                        dst[i] = s.isFinite ? s : 0
+                    }
                 }
                 if channels == 2 {
                     rightChunk.withUnsafeMutableBufferPointer { destination in
-                        destination.baseAddress!.update(from: buffer.right + position, count: count)
+                        let dst = destination.baseAddress!
+                        let src = buffer.right + position
+                        for i in 0..<count {
+                            let s = src[i]
+                            dst[i] = s.isFinite ? s : 0
+                        }
                     }
                 }
                 var lower: Float = -1
@@ -132,8 +173,8 @@ enum PCMWAV {
                     }
                 }
 
-                var bytes = [UInt8](repeating: 0, count: count * blockAlign)
-                bytes.withUnsafeMutableBufferPointer { output in
+                let chunkByteCount = count * blockAlign
+                byteBuffer.withUnsafeMutableBufferPointer { output in
                     var destination = output.baseAddress!
                     if channels == 2 {
                         for index in 0..<count {
@@ -169,7 +210,9 @@ enum PCMWAV {
                         }
                     }
                 }
-                try handle.write(contentsOf: Data(bytes))
+                try byteBuffer.withUnsafeBufferPointer { raw in
+                    try handle.write(contentsOf: UnsafeRawBufferPointer(start: raw.baseAddress!, count: chunkByteCount))
+                }
                 position += count
             }
         } catch {

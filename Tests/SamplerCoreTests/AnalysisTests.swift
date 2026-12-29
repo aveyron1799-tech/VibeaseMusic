@@ -483,4 +483,3 @@ private func upwardZeroCrossingFrequency(_ buffer: SampleBuffer, skip: Int) -> D
     let duration = Double(upper - lower) / buffer.sampleRate
     return Double(crossings) / duration
 }
-

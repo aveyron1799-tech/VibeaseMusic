@@ -116,8 +116,8 @@ final class CaptureProcessor: @unchecked Sendable {
     }
 
     func waitForCallbacksToFinish() {
-        for _ in 0..<400 {
-            if callbacksInFlight.load(ordering: .acquiring) == 0 { return }
+        let deadline = Date().addingTimeInterval(5.0)
+        while callbacksInFlight.load(ordering: .acquiring) > 0, Date() < deadline {
             Thread.sleep(forTimeInterval: 0.0005)
         }
     }
@@ -142,6 +142,8 @@ final class CaptureProcessor: @unchecked Sendable {
     // MARK: Audio callback
 
     func process(_ buffer: AVAudioPCMBuffer) {
+        callbacksInFlight.wrappingAdd(1, ordering: .acquiringAndReleasing)
+        defer { callbacksInFlight.wrappingAdd(UInt32.max, ordering: .acquiringAndReleasing) }
         guard let channels = buffer.floatChannelData else { return }
         let frameCount = Int(buffer.frameLength)
         let channelCount = Int(buffer.format.channelCount)
@@ -152,7 +154,7 @@ final class CaptureProcessor: @unchecked Sendable {
             let chunk = min(blockCapacity, frameCount - processed)
             downmix(channels: channels, interleaved: interleaved, channelCount: channelCount,
                     offset: processed, frameCount: chunk)
-            processMono(blockStorage, frameCount: chunk)
+            processChunk(blockStorage, frameCount: chunk)
             processed += chunk
         }
     }
@@ -172,15 +174,18 @@ final class CaptureProcessor: @unchecked Sendable {
     private func downmix(channels: UnsafePointer<UnsafeMutablePointer<Float>>,
                          interleaved: Bool, channelCount: Int,
                          offset: Int, frameCount: Int) {
+        // Use at most the first stereo pair so multi-channel interfaces with a single mic on ch 1
+        // are not attenuated by unused channels.
+        let activeChannels = min(channelCount, 2)
         if interleaved {
             let source = channels[0] + offset * channelCount
-            let scale = 1 / Float(channelCount)
+            let scale = 1 / Float(activeChannels)
             var frame = 0
             while frame < frameCount {
                 var sum: Float = 0
                 var channel = 0
                 let frameBase = frame * channelCount
-                while channel < channelCount {
+                while channel < activeChannels {
                     sum += source[frameBase + channel]
                     channel += 1
                 }
@@ -189,18 +194,13 @@ final class CaptureProcessor: @unchecked Sendable {
             }
             return
         }
-        if channelCount == 1 {
+        if activeChannels == 1 {
             blockStorage.update(from: channels[0] + offset, count: frameCount)
             return
         }
         let length = vDSP_Length(frameCount)
         vDSP_vadd(channels[0] + offset, 1, channels[1] + offset, 1, blockStorage, 1, length)
-        if channelCount > 2 {
-            for channel in 2..<channelCount {
-                vDSP_vadd(blockStorage, 1, channels[channel] + offset, 1, blockStorage, 1, length)
-            }
-        }
-        var scale = 1 / Float(channelCount)
+        var scale: Float = 0.5
         vDSP_vsmul(blockStorage, 1, &scale, blockStorage, 1, length)
     }
 
@@ -256,6 +256,8 @@ final class CaptureProcessor: @unchecked Sendable {
         } else {
             armed = false
             recording = false
+            preRollWrite = 0
+            preRollFilled = 0
             phaseBits.store(CapturePhase.monitoring.rawValue, ordering: .releasing)
         }
     }

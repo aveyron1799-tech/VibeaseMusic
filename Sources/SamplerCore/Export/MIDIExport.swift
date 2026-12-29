@@ -32,15 +32,19 @@ enum MIDIExport {
                 let span = event.duration > 0 ? event.duration : SamplerConstants.ppq / 4
                 let ratchets = min(max(event.ratchet, 1), 8)
                 let spacing = Double(span) / Double(ratchets)
-                let noteDuration = max(1, Int(spacing.rounded()))
                 let note = UInt8(min(127, max(0, 36 + event.pad)))
                 let rawVelocity = event.velocity.isFinite ? event.velocity : 0
+                guard rawVelocity > 0 else { continue }
                 let velocity = UInt8(min(127, max(1, Int((rawVelocity * 127).rounded()))))
+                let eventEnd = min(plan.totalTicks, base + span)
 
                 for ratchet in 0..<ratchets {
                     let start = base + Int((Double(ratchet) * spacing).rounded())
                     guard start >= 0, start < plan.totalTicks else { continue }
-                    let end = min(plan.totalTicks, start + noteDuration)
+                    let nextStart = ratchet + 1 < ratchets
+                        ? base + Int((Double(ratchet + 1) * spacing).rounded())
+                        : eventEnd
+                    let end = min(plan.totalTicks, max(start + 1, min(nextStart, eventEnd)))
                     guard end > start else { continue }
                     padNotes[event.pad, default: []].append(NoteEvent(
                         tick: start, priority: 1, order: order, status: 0x90,
@@ -112,7 +116,7 @@ enum MIDIExport {
     private static func trackName(pad: Int, project: SamplerProject,
                                   padNames: [Int: String]) -> String {
         if let name = padNames[pad], !name.isEmpty { return name }
-        if let label = project.pads[pad].label, !label.isEmpty { return label }
+        if project.pads.indices.contains(pad), let label = project.pads[pad].label, !label.isEmpty { return label }
         return String(localized: "打击垫 \(pad + 1)")
     }
 

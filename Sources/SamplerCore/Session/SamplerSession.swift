@@ -924,7 +924,12 @@ public final class SamplerSession {
 
     public func export(_ request: ExportRequest, to directory: URL,
                        progress: @escaping @Sendable (Double) -> Void) async throws -> [URL] {
-        for task in padTasks.values { await task.value }
+        while true {
+            let pending = Array(padTasks.values)
+            let snapshotGenerations = padGeneration
+            for task in pending { await task.value }
+            if padGeneration == snapshotGenerations { break }
+        }
         var sources = padSources
         for pad in sources.keys { sources[pad]?.name = padName(pad) }
         let project = project

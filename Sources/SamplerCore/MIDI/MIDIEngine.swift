@@ -440,11 +440,6 @@ final class MIDIEngine: @unchecked Sendable {
         queryTask = nil
         stateLock.unlock()
         taskToCancel?.cancel()
-        // Drop any stale .disconnected queued from a previously removed device so it
-        // cannot silence notes triggered on this newly connected controller.
-        mainLock.lock()
-        pendingMainEvents.removeAll { $0 == .disconnected }
-        mainLock.unlock()
 
         let connectStatus = MIDIPortConnectSource(
             inputPort,

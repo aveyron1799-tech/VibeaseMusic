@@ -46,6 +46,8 @@ public final class MicRecorder {
     }
     /// Seconds recorded so far.
     public private(set) var elapsed: TimeInterval = 0
+    /// Set to true when capture ends automatically (e.g. max duration or device removal) with audio ready.
+    public private(set) var hasCompletedTake = false
     /// When armed, recording begins once the input crosses this level.
     public var thresholdDb: Double = -36 {
         didSet { processor?.setThresholdDb(thresholdDb) }
@@ -59,9 +61,10 @@ public final class MicRecorder {
     public nonisolated func livePeaks() -> [Float] { meter.livePeaks() }
 
     @ObservationIgnored private nonisolated let meter = RecorderMeter()
-    @ObservationIgnored private var engine: AVAudioEngine?
-    @ObservationIgnored private var processor: CaptureProcessor?
-    @ObservationIgnored private var tapInstalled = false
+    @ObservationIgnored private nonisolated(unsafe) var engine: AVAudioEngine?
+    @ObservationIgnored private nonisolated(unsafe) var processor: CaptureProcessor?
+    @ObservationIgnored private nonisolated(unsafe) var tapInstalled = false
+    @ObservationIgnored private nonisolated(unsafe) var configObserver: NSObjectProtocol?
     @ObservationIgnored private var deviceRecords: [String: AudioDeviceID] = [:]
     @ObservationIgnored private var deviceObserver: DeviceChangeObserver?
     @ObservationIgnored private var openDeviceUID: String?
@@ -98,7 +101,9 @@ public final class MicRecorder {
     public func startMonitoring() async throws {
         if state == .monitoring, engine != nil {
             refreshDevices()
-            return
+            if state == .monitoring, engine?.isRunning == true {
+                return
+            }
         }
         if state == .armed || state == .recording { return }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -127,6 +132,7 @@ public final class MicRecorder {
         state = .monitoring
         elapsed = 0
         pendingTake = nil
+        hasCompletedTake = false
         captureEndedForTake = false
         startWatchLoop()
     }
@@ -145,6 +151,7 @@ public final class MicRecorder {
             throw MicRecorderError.noInput
         }
         pendingTake = nil
+        hasCompletedTake = false
         captureEndedForTake = false
         elapsed = 0
         meter.reset()
@@ -162,9 +169,10 @@ public final class MicRecorder {
 
     /// Ends the take. `nil` when nothing was captured.
     public func finish() async -> SampleBuffer? {
-        stopWatchLoop()
         if let pending = pendingTake {
+            stopWatchLoop()
             pendingTake = nil
+            hasCompletedTake = false
             closeInput()
             state = .idle
             elapsed = 0
@@ -173,8 +181,13 @@ public final class MicRecorder {
             return pending
         }
         guard state == .recording || state == .armed else { return nil }
+        stopWatchLoop()
 
         let wasRecording = state == .recording
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
         let activeEngine = engine
         let activeProcessor = processor
         let hadTap = tapInstalled
@@ -206,6 +219,7 @@ public final class MicRecorder {
     public func cancel() {
         stopWatchLoop()
         pendingTake = nil
+        hasCompletedTake = false
         captureEndedForTake = false
         closeInput()
         state = .idle
@@ -260,15 +274,44 @@ public final class MicRecorder {
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
+            engine.stop()
+            engine.reset()
             throw MicRecorderError.failed(error.localizedDescription)
         }
         self.engine = engine
         self.processor = processor
         tapInstalled = true
         openDeviceUID = deviceUID
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleConfigurationChange()
+            }
+        }
+    }
+
+    private func handleConfigurationChange() {
+        guard let uid = openDeviceUID, let deviceID = deviceRecords[uid] else {
+            handleOpenDeviceDisappeared()
+            return
+        }
+        if state == .recording {
+            endCapturePreservingTake()
+        } else if state == .monitoring {
+            reopenMonitoring(deviceID: deviceID, deviceUID: uid)
+        } else {
+            cancel()
+        }
     }
 
     private func closeInput() {
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
         let activeEngine = engine
         let activeProcessor = processor
         let hadTap = tapInstalled
@@ -350,6 +393,10 @@ public final class MicRecorder {
 
     private func endCapturePreservingTake() {
         stopWatchLoop()
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
         let activeEngine = engine
         let activeProcessor = processor
         let hadTap = tapInstalled
@@ -372,6 +419,7 @@ public final class MicRecorder {
             preserved = nil
         }
         pendingTake = preserved
+        hasCompletedTake = preserved != nil
         elapsed = preserved.map { min($0.duration, Self.maximumDuration) } ?? 0
         captureEndedForTake = true
         meter.resetPeak()
@@ -409,5 +457,16 @@ public final class MicRecorder {
 
     deinit {
         watchTask?.cancel()
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
+        processor?.halt()
+        if let activeEngine = engine {
+            if tapInstalled { activeEngine.inputNode.removeTap(onBus: 0) }
+            activeEngine.stop()
+            activeEngine.reset()
+        }
+        processor?.waitForCallbacksToFinish()
     }
 }

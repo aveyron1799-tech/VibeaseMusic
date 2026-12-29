@@ -43,7 +43,7 @@ public final class WaveformPyramid: @unchecked Sendable {
     public static func build(_ buffer: SampleBuffer) async -> WaveformPyramid {
         let count = (buffer.frameCount + baseFrames - 1) / baseFrames
         var base = [WaveBin](repeating: WaveBin(), count: count)
-        guard buffer.frameCount > 0 else {
+        guard buffer.frameCount > 0, buffer.sampleRate.isFinite, buffer.sampleRate > 0 else {
             return WaveformPyramid(buffer: buffer, levels: [base])
         }
         // One-pole crossovers are plenty for colour: about 200 Hz and 2.5 kHz.
@@ -170,8 +170,13 @@ public final class WaveformPyramid: @unchecked Sendable {
     /// reads samples directly for shape and the base level for colour.
     public func bins(in range: Range<Double>, count: Int) -> [WaveBin] {
         guard count > 0 else { return [] }
+        guard range.lowerBound.isFinite, range.upperBound.isFinite else {
+            return Array(repeating: WaveBin(), count: count)
+        }
         let framesPerColumn = (range.upperBound - range.lowerBound) / Double(count)
-        guard framesPerColumn > 0, buffer.frameCount > 0 else { return Array(repeating: WaveBin(), count: count) }
+        guard framesPerColumn.isFinite, framesPerColumn > 0, buffer.frameCount > 0 else {
+            return Array(repeating: WaveBin(), count: count)
+        }
         var level = 0
         var size = Self.baseFrames
         while level + 1 < levels.count, Double(size * Self.reduction) <= framesPerColumn {
@@ -180,12 +185,15 @@ public final class WaveformPyramid: @unchecked Sendable {
         }
         let source = levels[level]
         let readsSamples = framesPerColumn < Double(Self.baseFrames)
+        let maxFrameDouble = Double(buffer.frameCount)
         return (0..<count).map { column in
             let start = range.lowerBound + Double(column) * framesPerColumn
             let end = start + framesPerColumn
-            guard end > 0, start < Double(buffer.frameCount) else { return WaveBin() }
-            let first = Swift.max(Int(start) / size, 0)
-            let last = Swift.min(Swift.max(Int((end / Double(size)).rounded(.up)), first + 1), source.count)
+            guard end > 0, start < maxFrameDouble else { return WaveBin() }
+            let clampedStart = Swift.max(0, Swift.min(start, maxFrameDouble))
+            let clampedEnd = Swift.max(clampedStart, Swift.min(end, maxFrameDouble))
+            let first = Swift.max(Int(clampedStart) / size, 0)
+            let last = Swift.min(Swift.max(Int((clampedEnd / Double(size)).rounded(.up)), first + 1), source.count)
             guard first < last else { return WaveBin() }
             var bin = Self.merge(source[first..<last])
             bin.rms = bin.rms.squareRoot()
@@ -193,9 +201,9 @@ public final class WaveformPyramid: @unchecked Sendable {
             bin.mid = Swift.min(bin.mid.squareRoot(), 1)
             bin.high = Swift.min(bin.high.squareRoot(), 1)
             if readsSamples {
-                let from = Swift.min(Swift.max(Int(start), 0), buffer.frameCount - 1)
+                let from = Swift.min(Swift.max(Int(clampedStart), 0), buffer.frameCount - 1)
                 // Include the next sample so neighbouring columns always join up.
-                let to = Swift.min(Swift.max(Int(end.rounded(.up)), from + 1), buffer.frameCount - 1)
+                let to = Swift.min(Swift.max(Int(clampedEnd.rounded(.up)), from + 1), buffer.frameCount - 1)
                 var low = Float.greatestFiniteMagnitude, high = -Float.greatestFiniteMagnitude
                 for frame in from...Swift.max(from, to) {
                     let mono = (buffer.left[frame] + buffer.right[frame]) * 0.5

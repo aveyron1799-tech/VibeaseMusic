@@ -41,7 +41,7 @@ public struct KeyEstimate: Sendable, Hashable {
 public enum MusicAnalysis {
     /// All detectable onsets, ascending. The UI filters by strength for its sensitivity slider.
     public static func onsets(_ buffer: SampleBuffer) async -> [Onset] {
-        guard buffer.frameCount > 0, buffer.sampleRate > 0, !Task.isCancelled else { return [] }
+        guard buffer.frameCount > 0, buffer.sampleRate.isFinite, buffer.sampleRate > 0, !Task.isCancelled else { return [] }
         let sampleRate = buffer.sampleRate
         let frames = buffer.frameCount
         let mono = monoMix(buffer)
@@ -131,7 +131,7 @@ public enum MusicAnalysis {
 
         var globalMax: Float = 0
         vDSP_maxv(flux, 1, &globalMax, vDSP_Length(analysisFrames))
-        guard globalMax > 1e-5 else { return [] }
+        guard globalMax.isFinite, globalMax > 1e-5 else { return [] }
 
         var prefix = [Double](repeating: 0, count: analysisFrames + 1)
         var prefixSquares = [Double](repeating: 0, count: analysisFrames + 1)
@@ -203,12 +203,12 @@ public enum MusicAnalysis {
 
     /// Folds half and double time into 70...160.
     public static func tempo(_ buffer: SampleBuffer, onsets: [Onset]) async -> TempoEstimate? {
-        guard buffer.frameCount > 0, buffer.sampleRate > 0, !Task.isCancelled else { return nil }
+        guard buffer.frameCount > 0, buffer.sampleRate.isFinite, buffer.sampleRate > 0, !Task.isCancelled else { return nil }
         var leftPeak: Float = 0
         var rightPeak: Float = 0
         vDSP_maxmgv(buffer.left, 1, &leftPeak, vDSP_Length(buffer.frameCount))
         vDSP_maxmgv(buffer.right, 1, &rightPeak, vDSP_Length(buffer.frameCount))
-        guard max(leftPeak, rightPeak) > 1e-4 else { return nil }
+        guard leftPeak.isFinite, rightPeak.isFinite, max(leftPeak, rightPeak) > 1e-4 else { return nil }
 
         var source = onsets.filter {
             $0.strength >= 0.03 && $0.frame >= 0 && $0.frame < buffer.frameCount
@@ -297,12 +297,12 @@ public enum MusicAnalysis {
     }
 
     public static func key(_ buffer: SampleBuffer) async -> KeyEstimate? {
-        guard buffer.frameCount > 0, buffer.sampleRate > 0, !Task.isCancelled else { return nil }
+        guard buffer.frameCount > 0, buffer.sampleRate.isFinite, buffer.sampleRate > 0, !Task.isCancelled else { return nil }
         var leftPeak: Float = 0
         var rightPeak: Float = 0
         vDSP_maxmgv(buffer.left, 1, &leftPeak, vDSP_Length(buffer.frameCount))
         vDSP_maxmgv(buffer.right, 1, &rightPeak, vDSP_Length(buffer.frameCount))
-        guard max(leftPeak, rightPeak) > 1e-4 else { return nil }
+        guard leftPeak.isFinite, rightPeak.isFinite, max(leftPeak, rightPeak) > 1e-4 else { return nil }
 
         let sampleRate = buffer.sampleRate
         let frames = buffer.frameCount
@@ -742,7 +742,8 @@ public enum TimeStretcher {
         }
         let empty = SampleBuffer(frameCount: 0, sampleRate: buffer.sampleRate,
                                  channelCount: buffer.channelCount) { _, _ in }
-        guard inputCount > 0, ratio.isFinite, ratio > 0, semitones.isFinite else { return empty }
+        guard inputCount > 0, buffer.sampleRate.isFinite, buffer.sampleRate > 0,
+              ratio.isFinite, ratio > 0, semitones.isFinite else { return empty }
         let scaledCount = Double(inputCount) * ratio
         guard scaledCount.isFinite, scaledCount <= Double(Int.max) else { return empty }
         let outputCount = max(0, Int(scaledCount.rounded()))
@@ -1044,25 +1045,39 @@ public enum TimeStretcher {
     }
 
     private static func resample(_ input: SampleBuffer, to outputCount: Int) -> SampleBuffer {
-        guard outputCount > 0 else {
+        guard outputCount > 0, input.frameCount > 0 else {
             return SampleBuffer(frameCount: 0, sampleRate: input.sampleRate,
                                 channelCount: input.channelCount) { _, _ in }
         }
-        var indices = [Float](repeating: 0, count: outputCount)
-        var start: Float = 0
-        var step = Float(input.frameCount) / Float(outputCount)
-        vDSP_vramp(&start, &step, &indices, 1, vDSP_Length(outputCount))
-        var outputL = [Float](repeating: 0, count: outputCount)
-        var outputR = [Float](repeating: 0, count: outputCount)
-        vDSP_vlint(input.left, indices, 1, &outputL, 1, vDSP_Length(outputCount), vDSP_Length(input.frameCount))
-        if input.channelCount == 2 {
-            vDSP_vlint(input.right, indices, 1, &outputR, 1, vDSP_Length(outputCount), vDSP_Length(input.frameCount))
-        }
+        let inCount = input.frameCount
+        let lastIndex = inCount - 1
+        let isStereo = input.channelCount == 2
+        let srcL = input.left
+        let srcR = input.right
         return SampleBuffer(frameCount: outputCount, sampleRate: input.sampleRate,
                             channelCount: input.channelCount) { destinationL, destinationR in
-            outputL.withUnsafeBufferPointer { destinationL.update(from: $0.baseAddress!, count: outputCount) }
-            if input.channelCount == 2 {
-                outputR.withUnsafeBufferPointer { destinationR.update(from: $0.baseAddress!, count: outputCount) }
+            if inCount == 1 {
+                let l0 = srcL[0]
+                let r0 = srcR[0]
+                for index in 0..<outputCount {
+                    destinationL[index] = l0
+                    if isStereo { destinationR[index] = r0 }
+                }
+                return
+            }
+            let step = Double(inCount) / Double(outputCount)
+            let maxPos = Double(lastIndex)
+            for index in 0..<outputCount {
+                let position = min(Double(index) * step, maxPos)
+                let i0 = Int(position)
+                let i1 = min(i0 + 1, lastIndex)
+                let frac = Float(position - Double(i0))
+                let l0 = srcL[i0]
+                destinationL[index] = l0 + (srcL[i1] - l0) * frac
+                if isStereo {
+                    let r0 = srcR[i0]
+                    destinationR[index] = r0 + (srcR[i1] - r0) * frac
+                }
             }
         }
     }

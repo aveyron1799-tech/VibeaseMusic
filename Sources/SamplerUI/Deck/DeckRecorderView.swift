@@ -43,6 +43,10 @@ struct DeckRecorderView: View {
             recorder.refreshDevices()
             Task { await beginMonitoring() }
         }
+        .onChange(of: recorder.hasCompletedTake) { _, completed in
+            guard completed, !isFinishing else { return }
+            Task { await stopAndLoadTake() }
+        }
         .onDisappear {
             if recorder.state == .armed || recorder.state == .recording {
                 recorder.cancel()

@@ -192,19 +192,28 @@ public enum ProjectExporter {
                 for (index, pad) in stemPads.enumerated() {
                     try Task.checkCancellation()
                     guard let source = activePads[pad] else { continue }
-                    var params = source.params.value
-                    params.mute = false
-                    params.solo = false
-                    if params.endFrame <= params.startFrame {
-                        params.startFrame = 0
-                        params.endFrame = Double(source.buffer.frameCount)
+                    // Load all active pads into the stem kernel with non-target gains zeroed so
+                    // shared choke groups, voice stealing and probability remain identical to mix.
+                    var stemSources: [Int: PadRenderSource] = [:]
+                    stemSources.reserveCapacity(mixSources.count)
+                    for (otherPad, otherSource) in mixSources {
+                        var params = otherSource.params.value
+                        params.mute = false
+                        params.solo = false
+                        if otherPad != pad {
+                            params.gain = 0
+                        }
+                        if params.endFrame <= params.startFrame {
+                            params.startFrame = 0
+                            params.endFrame = Double(otherSource.buffer.frameCount)
+                        }
+                        stemSources[otherPad] = PadRenderSource(
+                            buffer: otherSource.buffer, params: SDPadParamsBox(params),
+                            name: otherSource.name, isStretched: otherSource.isStretched
+                        )
                     }
-                    let stemSource = PadRenderSource(
-                        buffer: source.buffer, params: SDPadParamsBox(params),
-                        name: source.name, isStretched: source.isStretched
-                    )
                     let stemRendered = try await renderAudio(
-                        project: project, sources: [pad: stemSource], patterns: plan.patterns,
+                        project: project, sources: stemSources, patterns: plan.patterns,
                         sections: sections, master: stemMaster, sampleRate: request.sampleRate,
                         musicalFrames: musicalFrames, fixedTotalFrames: rendered.buffer.frameCount,
                         includesTail: false
@@ -416,15 +425,21 @@ private extension ProjectExporter {
 
         for slot in 0..<min(patterns.count, SamplerConstants.maxPatterns) {
             let events = KernelMapping.events(patterns[slot])
-            events.withUnsafeBufferPointer { pointer in
-                sd_set_pattern(engine, UInt32(slot), pointer.baseAddress,
-                               UInt32(pointer.count), UInt32(patterns[slot].lengthTicks))
+            if events.isEmpty {
+                var emptyEvent = SDEvent()
+                sd_set_pattern(engine, UInt32(slot), &emptyEvent, 0, UInt32(patterns[slot].lengthTicks))
+            } else {
+                events.withUnsafeBufferPointer { pointer in
+                    sd_set_pattern(engine, UInt32(slot), pointer.baseAddress,
+                                   UInt32(pointer.count), UInt32(patterns[slot].lengthTicks))
+                }
             }
         }
         sections.withUnsafeBufferPointer { pointer in
             sd_set_sections(engine, pointer.baseAddress, UInt32(pointer.count))
         }
         sd_set_mode(engine, Int32(SD_MODE_SONG))
+        sd_locate_section(engine, 0)
         sd_set_tempo(engine, project.bpm)
         sd_set_swing(engine, Float(project.swing))
         sd_set_seed(engine, ExportPlanBuilder.seed)
@@ -438,6 +453,7 @@ private extension ProjectExporter {
             : 0
         let totalRenderFrames = fixedTotalFrames ?? (musicalFrames + tailFrames)
         guard totalRenderFrames > 0 else { throw ExportError.nothingToRender }
+        try Task.checkCancellation()
 
         var left = [Float](repeating: 0, count: totalRenderFrames)
         var right = [Float](repeating: 0, count: totalRenderFrames)

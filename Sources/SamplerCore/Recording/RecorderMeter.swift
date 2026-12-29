@@ -4,16 +4,20 @@ import Synchronization
 final class RecorderMeter: @unchecked Sendable {
     static let capacity = 256
 
-    private final class Slot: @unchecked Sendable {
-        let bits = Atomic<UInt32>(0)
-    }
-
     private let peakBits = Atomic<UInt32>(0)
     private let cursor = Atomic<UInt64>(0)
-    private let slots: [Slot]
+    private let slots: UnsafeMutablePointer<Atomic<UInt32>>
 
     init() {
-        slots = (0..<Self.capacity).map { _ in Slot() }
+        slots = UnsafeMutablePointer<Atomic<UInt32>>.allocate(capacity: Self.capacity)
+        for index in 0..<Self.capacity {
+            slots.advanced(by: index).initialize(to: Atomic<UInt32>(0))
+        }
+    }
+
+    deinit {
+        slots.deinitialize(count: Self.capacity)
+        slots.deallocate()
     }
 
     func update(peak: Float, appendPeak: Bool) {
@@ -21,7 +25,7 @@ final class RecorderMeter: @unchecked Sendable {
         guard appendPeak else { return }
         let index = cursor.load(ordering: .relaxed)
         let clamped = max(0, min(1, peak))
-        slots[Int(index % UInt64(Self.capacity))].bits.store(clamped.bitPattern, ordering: .relaxed)
+        slots[Int(index % UInt64(Self.capacity))].store(clamped.bitPattern, ordering: .relaxed)
         cursor.store(index &+ 1, ordering: .releasing)
     }
 
@@ -38,7 +42,7 @@ final class RecorderMeter: @unchecked Sendable {
         result.reserveCapacity(count)
         for offset in 0..<count {
             let index = Int((start + UInt64(offset)) % UInt64(Self.capacity))
-            result.append(Float(bitPattern: slots[index].bits.load(ordering: .relaxed)))
+            result.append(Float(bitPattern: slots[index].load(ordering: .relaxed)))
         }
         return result
     }
@@ -50,8 +54,8 @@ final class RecorderMeter: @unchecked Sendable {
     func reset() {
         peakBits.store(0, ordering: .relaxed)
         cursor.store(0, ordering: .releasing)
-        for slot in slots {
-            slot.bits.store(0, ordering: .relaxed)
+        for index in 0..<Self.capacity {
+            slots[index].store(0, ordering: .relaxed)
         }
     }
 }

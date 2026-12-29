@@ -952,23 +952,26 @@ struct LibraryTests {
         await library.installFactoryKits([kitA, kitB])
         #expect(library.assets.count == 18)
         await library.installFactoryKitsIfNeeded()
-        #expect(library.assets.count == 18)
+        let totalAfterRealKits = library.assets.count
+        #expect(totalAfterRealKits == 18 + 32)
+        await library.installFactoryKitsIfNeeded()
+        #expect(library.assets.count == totalAfterRealKits)
 
         let removed = try #require(library.assets.first {
             $0.source.album == kitA.name && Int($0.sourceOffset) == 3
         })
         try await library.delete([removed.id])
-        #expect(library.assets.count == 17)
+        #expect(library.assets.count == totalAfterRealKits - 1)
         await library.installFactoryKits([kitA, kitB])
-        #expect(library.assets.count == 17)
+        #expect(library.assets.count == totalAfterRealKits - 1)
 
         let reloaded = SampleLibrary(root: root)
         await reloaded.load()
-        #expect(reloaded.assets.count == 17)
+        #expect(reloaded.assets.count == totalAfterRealKits - 1)
         await reloaded.installFactoryKits([kitA, kitB])
-        #expect(reloaded.assets.count == 17)
+        #expect(reloaded.assets.count == totalAfterRealKits - 1)
         try await library.restoreLastDeletion()
-        #expect(library.assets.count == 18)
+        #expect(library.assets.count == totalAfterRealKits)
     }
 
     @Test
