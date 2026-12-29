@@ -36,6 +36,9 @@ public final class WaveformPyramid: @unchecked Sendable {
         self.levels = levels
     }
 
+    static let empty = WaveformPyramid(buffer: SampleBuffer(frameCount: 0, sampleRate: 48_000, channelCount: 1) { _, _ in },
+                                       levels: [[]])
+
     public static func build(_ buffer: SampleBuffer) async -> WaveformPyramid {
         let count = (buffer.frameCount + baseFrames - 1) / baseFrames
         var base = [WaveBin](repeating: WaveBin(), count: count)

@@ -95,6 +95,9 @@ final class PlayerService {
 
     var hasCurrentTrack: Bool { currentTrack != nil }
 
+    /// Address of the audio being played, third-party sources included. `nil` until resolved.
+    var currentAudioURL: URL? { (engine.currentItem?.asset as? AVURLAsset)?.url }
+
     // MARK: - Engine
 
     private let engine = AVPlayer()
