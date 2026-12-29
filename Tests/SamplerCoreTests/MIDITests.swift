@@ -271,7 +271,7 @@ struct MIDITests {
 
         let ccDown = processor.ingest([0xB0, 1, 0])
         #expect(ccDown.events == [.joystickY(-1)])
-        #expect(ccDown.needsProgramQuery)
+        #expect(!ccDown.needsProgramQuery)
         #expect(processor.ingest([0xB0, 1, 64]).events == [.joystickY(0)])
         #expect(processor.ingest([0xB0, 1, 127]).events == [.joystickY(1)])
 
@@ -418,7 +418,12 @@ struct MIDITests {
         #expect(first.count == 3)
         #expect(first.first == .padDown(index: 0, velocity: 1))
         #expect(first.last == .padUp(index: 0))
-        #expect(first[1] == .knob(index: 0, value: 1, delta: 1.0 / 199.0))
+        if case .knob(0, let value, let delta) = first[1] {
+            #expect(abs(value - 1.0) < 1e-9)
+            #expect(abs(delta - 200.0 / 199.0) < 1e-6)
+        } else {
+            Issue.record("expected coalesced knob event with accumulated delta")
+        }
 
         engine.enqueueMain([
             .knob(index: 0, value: 0.2, delta: 0.2),
@@ -582,6 +587,30 @@ struct MIDITests {
             log.snapshot().main.contains(.disconnected)
         }
         #expect(disconnected)
+    }
+
+    @Test
+    func sysExCapAndPitchBendLearnAndAbletonCC1JoystickY() throws {
+        var parser = MIDIStreamParser()
+        var oversized: [UInt8] = [0xF0]
+        oversized.append(contentsOf: repeatElement(0x01, count: MIDIStreamParser.maxSysExLength + 64))
+        oversized.append(0xF7)
+        #expect(parser.consume(oversized).isEmpty)
+        #expect(parser.consume([0x90, 60, 100]) == [.noteOn(channel: 0, note: 60, velocity: 100)])
+
+        var processor = MIDIInputProcessor.provisionalMPK()
+        let program2 = try #require(MPKProgram.parse(try fixtureBytes(2)))
+        _ = processor.ingest(try fixtureBytes(2))
+        #expect(program2.name == "PGM:AbletonLive")
+        let joy = processor.ingest([0xB0, 1, 127])
+        #expect(joy.events == [.joystickY(1)])
+        #expect(!joy.needsProgramQuery)
+
+        processor.setLearnTarget(.joystickX)
+        let learned = processor.ingest([0xE0, 0, 127])
+        #expect(learned.learned?.0 == MIDIAddress(kind: .pitchBend, channel: 0, number: 0))
+        #expect(learned.learned?.1 == .joystickX)
+        #expect(processor.learnTarget == nil)
     }
 
     @MainActor

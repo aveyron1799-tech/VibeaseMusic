@@ -14,6 +14,8 @@ final class SampleBufferCache: @unchecked Sendable {
         let context: InflightContext
         let task: Task<SampleBuffer, Error>
         let generation: UInt64
+        var waiters = 0
+        var invalidated = false
 
         init(context: InflightContext, task: Task<SampleBuffer, Error>, generation: UInt64) {
             self.context = context
@@ -38,7 +40,7 @@ final class SampleBufferCache: @unchecked Sendable {
 
     private enum Lookup {
         case hit(SampleBuffer)
-        case task(Task<SampleBuffer, Error>)
+        case flight(Inflight)
     }
 
     init(byteLimit: Int = SampleBufferCache.defaultByteLimit) {
@@ -50,11 +52,29 @@ final class SampleBufferCache: @unchecked Sendable {
     }
 
     func buffer(for id: UUID, load: @escaping @Sendable () throws -> SampleBuffer) async throws -> SampleBuffer {
+        try Task.checkCancellation()
         switch beginLookup(for: id, load: load) {
         case .hit(let buffer):
             return buffer
-        case .task(let task):
-            return try await task.value
+        case .flight(let flight):
+            return try await withTaskCancellationHandler {
+                do {
+                    let buffer = try await flight.task.value
+                    releaseWaiter(id: id, flight: flight, cancelled: false)
+                    if isInvalidated(flight) { throw LibraryError.notFound }
+                    return buffer
+                } catch is CancellationError {
+                    let wasInvalidated = isInvalidated(flight)
+                    releaseWaiter(id: id, flight: flight, cancelled: false)
+                    if wasInvalidated { throw LibraryError.notFound }
+                    throw CancellationError()
+                } catch {
+                    releaseWaiter(id: id, flight: flight, cancelled: false)
+                    throw error
+                }
+            } onCancel: {
+                self.releaseWaiter(id: id, flight: flight, cancelled: true)
+            }
         }
     }
 
@@ -63,14 +83,16 @@ final class SampleBufferCache: @unchecked Sendable {
         switch beginLookup(for: id, load: load) {
         case .hit(let buffer):
             return buffer
-        case .task(let task):
+        case .flight(let flight):
             let box = ResultBox()
             let semaphore = DispatchSemaphore(value: 0)
             Task.detached {
-                box.result = await task.result
+                box.result = await flight.task.result
                 semaphore.signal()
             }
             semaphore.wait()
+            releaseWaiter(id: id, flight: flight, cancelled: false)
+            if isInvalidated(flight) { throw LibraryError.notFound }
             return try box.result!.get()
         }
     }
@@ -99,7 +121,10 @@ final class SampleBufferCache: @unchecked Sendable {
         if let entry = entries.removeValue(forKey: id) {
             totalBytes -= entry.bytes
         }
-        inflight.removeValue(forKey: id)?.task.cancel()
+        if let flight = inflight.removeValue(forKey: id) {
+            flight.invalidated = true
+            flight.task.cancel()
+        }
         lock.unlock()
     }
 
@@ -113,18 +138,40 @@ final class SampleBufferCache: @unchecked Sendable {
         }
         entries.removeAll()
         totalBytes = 0
-        for flight in inflight.values { flight.task.cancel() }
+        for flight in inflight.values {
+            flight.invalidated = true
+            flight.task.cancel()
+        }
         inflight.removeAll()
+        lock.unlock()
+    }
+
+    private func isInvalidated(_ flight: Inflight) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return flight.invalidated
+    }
+
+    private func releaseWaiter(id: UUID, flight: Inflight, cancelled: Bool) {
+        lock.lock()
+        if flight.waiters > 0 {
+            flight.waiters -= 1
+        }
+        if cancelled, flight.waiters == 0, inflight[id]?.context === flight.context {
+            inflight.removeValue(forKey: id)
+            flight.task.cancel()
+        }
         lock.unlock()
     }
 
     private func finishInflight(id: UUID, context: InflightContext,
                                 generation: UInt64, buffer: SampleBuffer) {
         lock.lock()
-        if inflight[id]?.context === context {
+        let isStillActive = inflight[id]?.context === context
+        if isStillActive {
             inflight.removeValue(forKey: id)
         }
-        if generations[id] ?? 0 == generation {
+        if isStillActive, generations[id] ?? 0 == generation, !Task.isCancelled {
             insertLocked(buffer, for: id)
         }
         lock.unlock()
@@ -148,13 +195,16 @@ final class SampleBufferCache: @unchecked Sendable {
             return .hit(entry.buffer)
         }
         if let existing = inflight[id] {
-            return .task(existing.task)
+            existing.waiters += 1
+            return .flight(existing)
         }
         let generation = generations[id] ?? 0
         let context = InflightContext()
         let task = Task.detached(priority: .userInitiated) {
             do {
+                try Task.checkCancellation()
                 let buffer = try load()
+                try Task.checkCancellation()
                 self.finishInflight(id: id, context: context, generation: generation, buffer: buffer)
                 return buffer
             } catch {
@@ -163,8 +213,9 @@ final class SampleBufferCache: @unchecked Sendable {
             }
         }
         let flight = Inflight(context: context, task: task, generation: generation)
+        flight.waiters = 1
         inflight[id] = flight
-        return .task(task)
+        return .flight(flight)
     }
 
     private func insertLocked(_ buffer: SampleBuffer, for id: UUID) {
@@ -172,6 +223,7 @@ final class SampleBufferCache: @unchecked Sendable {
         if let old = entries.removeValue(forKey: id) {
             totalBytes -= old.bytes
         }
+        guard bytes <= byteLimit else { return }
         accessCounter &+= 1
         entries[id] = Entry(buffer: buffer, bytes: bytes, tick: accessCounter)
         totalBytes += bytes

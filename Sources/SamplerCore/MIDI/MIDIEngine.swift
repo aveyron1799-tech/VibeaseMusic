@@ -82,6 +82,7 @@ final class MIDIEngine: @unchecked Sendable {
     private var hasCustomBindings = false
     private var learnTarget: MIDITarget?
     private var queryGate = MIDIProgramQueryGate()
+    private var queryPending = false
     private var connectionGeneration: UInt64 = 0
     private var programLoadedGeneration: UInt64?
     private var ingestEndpoint: MIDIEndpointRef = 0
@@ -151,26 +152,27 @@ final class MIDIEngine: @unchecked Sendable {
     }
 
     func resetBindings() {
-        var deviceName: String?
-        stateLock.lock()
-        deviceName = activeDeviceName
-        processor.setLayer(MIDIBindingLayer())
-        hasCustomBindings = false
-        if activeDevice != nil {
-            if !activeIsMPK || programLoadedGeneration == connectionGeneration {
-                map = processor.effectiveMap
-            } else {
-                map = nil
+        onControlQueue {
+            var deviceName: String?
+            self.stateLock.lock()
+            deviceName = self.activeDeviceName
+            self.learnTarget = nil
+            self.processor.setLearnTarget(nil)
+            self.processor.setLayer(MIDIBindingLayer())
+            self.hasCustomBindings = false
+            if self.activeDevice != nil {
+                if !self.activeIsMPK || self.programLoadedGeneration == self.connectionGeneration {
+                    self.map = self.processor.effectiveMap
+                } else {
+                    self.map = nil
+                }
             }
-        }
-        stateLock.unlock()
-        if let deviceName {
-            let defaults = self.defaults
-            onControlQueue {
-                MIDIBindingStore.remove(for: deviceName, defaults: defaults)
+            self.stateLock.unlock()
+            if let deviceName {
+                MIDIBindingStore.remove(for: deviceName, defaults: self.defaults)
             }
+            self.enqueueMain([], stateChanged: true)
         }
-        enqueueMain([], stateChanged: true)
     }
 
     @discardableResult
@@ -433,10 +435,16 @@ final class MIDIEngine: @unchecked Sendable {
         hasCustomBindings = !layer.isEmpty
         programLoadedGeneration = mpk ? nil : generation
         queryGate.reset()
+        queryPending = false
         taskToCancel = queryTask
         queryTask = nil
         stateLock.unlock()
         taskToCancel?.cancel()
+        // Drop any stale .disconnected queued from a previously removed device so it
+        // cannot silence notes triggered on this newly connected controller.
+        mainLock.lock()
+        pendingMainEvents.removeAll { $0 == .disconnected }
+        mainLock.unlock()
 
         let connectStatus = MIDIPortConnectSource(
             inputPort,
@@ -614,8 +622,8 @@ final class MIDIEngine: @unchecked Sendable {
 
     private func scheduleInitialProgramQuery(generation: UInt64) {
         let task = Task.detached(priority: .utility) { [weak self] in
-            for attempt in 0..<4 {
-                let delay = attempt == 0 ? 250 : 600
+            let delays = [40, 200, 500, 900]
+            for delay in delays {
                 try? await Task.sleep(for: .milliseconds(delay))
                 if Task.isCancelled { return }
                 guard let self else { return }
@@ -663,11 +671,11 @@ final class MIDIEngine: @unchecked Sendable {
     }
 
     private func sendProgramQueryOnQueue(generation: UInt64) {
-        guard isRunning, connectedEndpoint != 0, activeDestination != 0 else { return }
         stateLock.lock()
+        queryPending = false
         let valid = connectionGeneration == generation && activeIsMPK && ingestEndpoint != 0
         stateLock.unlock()
-        guard valid else { return }
+        guard isRunning, connectedEndpoint != 0, activeDestination != 0, valid else { return }
         sendSysEx(MPKProgram.query(program: 0), to: activeDestination)
     }
 
@@ -690,6 +698,32 @@ final class MIDIEngine: @unchecked Sendable {
     // MARK: - Incoming packets (CoreMIDI thread)
 
     fileprivate func receive(packetList: UnsafePointer<MIDIPacketList>) {
+        let count = Int(packetList.pointee.numPackets)
+        guard count > 0 else { return }
+        let packetOffset = MemoryLayout<MIDIPacketList>.offset(of: \.packet) ?? 4
+        let dataOffset = MemoryLayout<MIDIPacket>.offset(of: \.data) ?? 10
+
+        // Fast-path skip pure clock/active-sensing packets (0xF8...0xFE) without locking.
+        var hasActionableBytes = false
+        var probe = UnsafeMutableRawPointer(mutating: packetList).advanced(by: packetOffset)
+            .assumingMemoryBound(to: MIDIPacket.self)
+        for _ in 0..<count {
+            let length = Int(probe.pointee.length)
+            if length > 0 {
+                let bytes = UnsafeRawBufferPointer(
+                    start: UnsafeRawPointer(probe).advanced(by: dataOffset),
+                    count: length
+                )
+                for byte in bytes where byte < 0xF8 || byte == 0xFF {
+                    hasActionableBytes = true
+                    break
+                }
+                if hasActionableBytes { break }
+            }
+            probe = MIDIPacketNext(probe)
+        }
+        guard hasActionableBytes else { return }
+
         emitLock.lock()
         stateLock.lock()
         guard ingestEndpoint != 0 else {
@@ -699,11 +733,8 @@ final class MIDIEngine: @unchecked Sendable {
         }
 
         var result = MIDIProcessResult()
-        let count = Int(packetList.pointee.numPackets)
-        let packetOffset = MemoryLayout<MIDIPacketList>.offset(of: \.packet) ?? 4
         var packet = UnsafeMutableRawPointer(mutating: packetList).advanced(by: packetOffset)
             .assumingMemoryBound(to: MIDIPacket.self)
-        let dataOffset = MemoryLayout<MIDIPacket>.offset(of: \.data) ?? 10
         for _ in 0..<count {
             let length = Int(packet.pointee.length)
             if length > 0 {
@@ -724,6 +755,7 @@ final class MIDIEngine: @unchecked Sendable {
             programName = program.name
             map = processor.effectiveMap
             queryGate.reset()
+            queryPending = false
             taskToCancel = queryTask
             queryTask = nil
         }
@@ -743,8 +775,16 @@ final class MIDIEngine: @unchecked Sendable {
             }
         }
 
+        var queryGeneration: UInt64?
+        if result.needsProgramQuery, !programInstalled, activeIsMPK, !queryPending {
+            let now = ProcessInfo.processInfo.systemUptime
+            if queryGate.allow(at: now) {
+                queryPending = true
+                queryGeneration = connectionGeneration
+            }
+        }
+
         let events = result.events
-        let needsProgramQuery = result.needsProgramQuery
         let stateChanged = programInstalled || result.learned != nil
         stateLock.unlock()
 
@@ -756,10 +796,9 @@ final class MIDIEngine: @unchecked Sendable {
         emitLock.unlock()
 
         taskToCancel?.cancel()
-        if needsProgramQuery, !programInstalled {
+        if let queryGeneration {
             controlQueue.async { [weak self] in
-                guard let self, self.isRunning else { return }
-                self.requestProgramQuery(force: false)
+                self?.sendProgramQueryOnQueue(generation: queryGeneration)
             }
         }
     }
@@ -770,10 +809,14 @@ final class MIDIEngine: @unchecked Sendable {
         guard !events.isEmpty || stateChanged else { return }
         mainLock.lock()
         for event in events {
-            if case .knob(let index, _, _) = event,
-               case .knob(let lastIndex, _, _) = pendingMainEvents.last,
+            if case .knob(let index, let value, let delta) = event,
+               case .knob(let lastIndex, _, let lastDelta) = pendingMainEvents.last,
                index == lastIndex {
-                pendingMainEvents[pendingMainEvents.count - 1] = event
+                pendingMainEvents[pendingMainEvents.count - 1] = .knob(
+                    index: index,
+                    value: value,
+                    delta: lastDelta + delta
+                )
             } else {
                 pendingMainEvents.append(event)
             }

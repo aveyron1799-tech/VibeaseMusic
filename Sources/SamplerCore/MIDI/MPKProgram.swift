@@ -106,6 +106,8 @@ struct MPKProgram: Equatable, Sendable {
             controls[cc] = .pad(index)
         }
         for (index, knob) in knobs.enumerated() {
+            // CC 1 on the key channel is reserved for the hardware joystick Y (DJ filter).
+            if knob.controlChange == 1 { continue }
             let address = MIDIAddress(kind: .controlChange, channel: keyChannel, number: knob.controlChange)
             controls[address] = .knob(index)
         }

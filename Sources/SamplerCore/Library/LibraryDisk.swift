@@ -38,9 +38,12 @@ final class LibraryDisk: @unchecked Sendable {
     var coversDirectory: URL { root.appendingPathComponent("Covers", isDirectory: true) }
     var factoryStateURL: URL { root.appendingPathComponent("factory-kits.json") }
 
-    func audioURL(for id: UUID) -> URL {
+    func sampleDirectory(for id: UUID) -> URL {
         samplesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
-            .appendingPathComponent("audio.wav")
+    }
+
+    func audioURL(for id: UUID) -> URL {
+        sampleDirectory(for: id).appendingPathComponent("audio.wav")
     }
 
     func coverURL(for sleeveKey: String) -> URL {
@@ -74,14 +77,18 @@ final class LibraryDisk: @unchecked Sendable {
         return try ioQueue.sync(execute: body)
     }
 
-    func loadAll() async -> (assets: [SampleAsset], coverHashes: Set<String>) {
+    func loadAll() async -> (assets: [SampleAsset], coverHashes: Set<String>, samplesReadable: Bool, coversReadable: Bool) {
         await withCheckedContinuation { continuation in
             ioQueue.async {
                 self.cancelTimerOnQueue()
                 self.flushPendingMetadataOnQueue()
+                let samples = self.scanSamplesOnQueue()
+                let covers = self.scanCoversOnQueue()
                 continuation.resume(returning: (
-                    assets: self.scanSamplesOnQueue(),
-                    coverHashes: self.scanCoversOnQueue()
+                    assets: samples.assets,
+                    coverHashes: covers.hashes,
+                    samplesReadable: samples.readable,
+                    coversReadable: covers.readable
                 ))
             }
         }
@@ -108,13 +115,24 @@ final class LibraryDisk: @unchecked Sendable {
     func trashSamples(_ ids: [UUID]) async throws -> [UUID: URL?] {
         try await performThrowing {
             self.cancelTimerOnQueue()
-            for id in ids { self.pending.removeValue(forKey: id) }
+            // Flush pending metadata for targeted samples before trashing so undo preserves latest edits.
+            let targetSet = Set(ids)
+            var savedPending: [UUID: SampleAsset] = [:]
             let fm = FileManager.default
+            for id in ids {
+                if let asset = self.pending.removeValue(forKey: id) {
+                    savedPending[id] = asset
+                    let directory = self.sampleDirectory(for: id)
+                    if fm.fileExists(atPath: directory.path) {
+                        try? self.writeMetadata(asset, to: directory.appendingPathComponent("meta.json"))
+                    }
+                }
+            }
             var results: [UUID: URL?] = [:]
             var moved: [(original: URL, trash: URL)] = []
             do {
                 for id in ids {
-                    let original = self.samplesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+                    let original = self.sampleDirectory(for: id)
                     guard fm.fileExists(atPath: original.path) else {
                         results[id] = nil
                         continue
@@ -132,6 +150,10 @@ final class LibraryDisk: @unchecked Sendable {
                 for item in moved.reversed() {
                     try? fm.moveItem(at: item.trash, to: item.original)
                 }
+                for (id, asset) in savedPending where targetSet.contains(id) {
+                    if self.pending[id] == nil { self.pending[id] = asset }
+                }
+                if !self.pending.isEmpty { self.scheduleTimerOnQueue() }
                 throw LibraryError.storageFailed(StorageReason.readable(error))
             }
         }
@@ -143,7 +165,10 @@ final class LibraryDisk: @unchecked Sendable {
             var moved: [(original: URL, trash: URL)] = []
             do {
                 for entry in entries {
-                    guard fm.fileExists(atPath: entry.trash.path) else {
+                    if !fm.fileExists(atPath: entry.trash.path) {
+                        if fm.fileExists(atPath: entry.original.path) {
+                            continue
+                        }
                         throw LibraryError.notFound
                     }
                     if fm.fileExists(atPath: entry.original.path) {
@@ -252,13 +277,21 @@ final class LibraryDisk: @unchecked Sendable {
         try data.write(to: url, options: .atomic)
     }
 
-    private func scanSamplesOnQueue() -> [SampleAsset] {
+    private func scanSamplesOnQueue() -> (assets: [SampleAsset], readable: Bool) {
         let fm = FileManager.default
-        guard let directories = try? fm.contentsOfDirectory(
-            at: samplesDirectory,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
+        if !fm.fileExists(atPath: samplesDirectory.path) {
+            return ([], true)
+        }
+        let directories: [URL]
+        do {
+            directories = try fm.contentsOfDirectory(
+                at: samplesDirectory,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+        } catch {
+            return ([], false)
+        }
 
         var assets: [SampleAsset] = []
         for directory in directories {
@@ -280,23 +313,30 @@ final class LibraryDisk: @unchecked Sendable {
             if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
             return lhs.id.uuidString < rhs.id.uuidString
         }
-        return assets
+        return (assets, true)
     }
 
-    private func scanCoversOnQueue() -> Set<String> {
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: coversDirectory,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
+    private func scanCoversOnQueue() -> (hashes: Set<String>, readable: Bool) {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: coversDirectory.path) {
+            return ([], true)
+        }
+        let files: [URL]
+        do {
+            files = try fm.contentsOfDirectory(
+                at: coversDirectory,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            )
+        } catch {
+            return ([], false)
+        }
         var hashes: Set<String> = []
         for file in files where file.pathExtension.lowercased() == "jpg" {
-            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
-                continue
-            }
+            guard CoverImage.isValidJPEG(at: file) else { continue }
             hashes.insert(file.deletingPathExtension().lastPathComponent)
         }
-        return hashes
+        return (hashes, true)
     }
 
     private func writeNewSampleOnQueue(asset: SampleAsset, buffer: SampleBuffer,
@@ -329,7 +369,8 @@ final class LibraryDisk: @unchecked Sendable {
             let metaData = try SampleMeta.encode(asset, preserving: nil)
             try metaData.write(to: temp.appendingPathComponent("meta.json"), options: .atomic)
 
-            if let artworkData, !fm.fileExists(atPath: coverURL.path),
+            let existingValidCover = CoverImage.isValidJPEG(at: coverURL)
+            if let artworkData, !existingValidCover,
                let jpeg = CoverImage.encodeJPEG(artworkData) {
                 try fm.createDirectory(at: coversDirectory, withIntermediateDirectories: true)
                 let tempCoverURL = coversDirectory.appendingPathComponent(".tmp-\(UUID().uuidString).jpg")
@@ -342,23 +383,27 @@ final class LibraryDisk: @unchecked Sendable {
             committedSample = true
 
             if let pendingCover = tempCover {
-                if fm.fileExists(atPath: coverURL.path) {
+                if CoverImage.isValidJPEG(at: coverURL) {
                     try? fm.removeItem(at: pendingCover)
                 } else {
-                    do {
-                        try fm.moveItem(at: pendingCover, to: coverURL)
-                    } catch {
-                        if fm.fileExists(atPath: coverURL.path) {
-                            try? fm.removeItem(at: pendingCover)
-                        } else {
-                            throw error
+                    if fm.fileExists(atPath: coverURL.path) {
+                        _ = try? fm.replaceItemAt(coverURL, withItemAt: pendingCover)
+                    } else {
+                        do {
+                            try fm.moveItem(at: pendingCover, to: coverURL)
+                        } catch {
+                            if CoverImage.isValidJPEG(at: coverURL) {
+                                try? fm.removeItem(at: pendingCover)
+                            } else {
+                                throw error
+                            }
                         }
                     }
                 }
                 tempCover = nil
             }
             committed = true
-            return fm.fileExists(atPath: coverURL.path)
+            return CoverImage.isValidJPEG(at: coverURL)
         } catch {
             if let libraryError = error as? LibraryError { throw libraryError }
             throw LibraryError.storageFailed(StorageReason.readable(error))

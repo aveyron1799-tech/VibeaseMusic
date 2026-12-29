@@ -42,7 +42,12 @@ public final class SamplerSession {
     // MARK: Interface state
 
     public var page: SamplerPage = .workbench {
-        didSet { if page != oldValue { syncSongMode() } }
+        didSet {
+            if page != oldValue {
+                updateRouting()
+                syncSongMode()
+            }
+        }
     }
     public private(set) var selectedPad = 0
     public var bank: Int { selectedPad / SamplerConstants.padsPerBank }
@@ -83,6 +88,7 @@ public final class SamplerSession {
         var padOffset = 0
         var keyPad = 0
         var enabled = false
+        var isCratePage = false
         // Where each held control started its voice. Changing bank or pad while holding
         // must still release the original one.
         var heldPads = [Int](repeating: -1, count: SamplerConstants.padsPerBank)
@@ -101,7 +107,20 @@ public final class SamplerSession {
         self.project = project
         selectedPatternID = project.patterns[0].id
         deck.onNewEdit = { [weak self] in self?.noteEdit(.deck) }
+        library.onAssetsChanged = { [weak self] ids in
+            self?.refreshPads(referencing: ids)
+        }
         connectMIDI()
+    }
+
+    /// Reloads any pad whose assigned sample was deleted, restored, or modified.
+    public func refreshPads(referencing assetIDs: Set<UUID>) {
+        guard !assetIDs.isEmpty else { return }
+        for pad in project.pads.indices {
+            if let id = project.pads[pad].assetID, assetIDs.contains(id) {
+                reloadPad(pad)
+            }
+        }
     }
 
     // MARK: - Lifecycle
@@ -714,14 +733,33 @@ public final class SamplerSession {
 
     /// Puts a stored sample back on the bench to change its boundaries or slices.
     public func openInDeck(_ asset: SampleAsset) {
-        let artwork = library.coverURL(for: asset.source).flatMap { try? Data(contentsOf: $0) }
-        let url = library.audioURL(for: asset.id)
-        beginDeckLoad(source: asset.source) { _ in
-            FetchedSong(source: asset.source, fileURL: url, isTemporary: false, artworkData: artwork)
-        } finish: { deck in
-            deck.editingAssetID = asset.id
-            deck.setMarkers(asset.slices, selection: asset.startFrame..<asset.endFrame)
-            if let bpm = asset.bpm { deck.tempo = TempoEstimate(bpm: bpm, confidence: 1, firstBeatFrame: Double(asset.startFrame)) }
+        let coverURL = library.coverURL(for: asset.source)
+        deckTask?.cancel()
+        deckRequest += 1
+        let request = deckRequest
+        stopDeck()
+        deck.reset(source: asset.source, phase: .analyzing)
+        deckTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let artwork = await Task.detached(priority: .utility) {
+                    coverURL.flatMap { try? Data(contentsOf: $0) }
+                }.value
+                let buffer = try await library.buffer(for: asset.id)
+                guard request == deckRequest, !Task.isCancelled else { return }
+                deck.artworkData = artwork
+                await analyze(buffer, request: request) { deck in
+                    deck.editingAssetID = asset.id
+                    deck.setMarkers(asset.slices, selection: asset.startFrame..<asset.endFrame)
+                    if let bpm = asset.bpm {
+                        deck.tempo = TempoEstimate(bpm: bpm, confidence: 1, firstBeatFrame: Double(asset.startFrame))
+                    }
+                }
+            } catch is CancellationError {
+            } catch {
+                guard request == deckRequest else { return }
+                deck.phase = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -989,7 +1027,12 @@ public final class SamplerSession {
     private func updateRouting() {
         let offset = bank * SamplerConstants.padsPerBank
         let keyPad = selectedPad
-        routing.withLock { $0.padOffset = offset; $0.keyPad = keyPad }
+        let crateActive = page == .crate
+        routing.withLock {
+            $0.padOffset = offset
+            $0.keyPad = keyPad
+            $0.isCratePage = crateActive
+        }
     }
 
     private func connectMIDI() {
@@ -1000,7 +1043,7 @@ public final class SamplerSession {
             switch event {
             case .padDown(let index, let velocity):
                 let pad = routing.withLock { live -> Int in
-                    guard live.heldPads.indices.contains(index) else { return -1 }
+                    guard !live.isCratePage, live.heldPads.indices.contains(index) else { return -1 }
                     live.heldPads[index] = live.padOffset + index
                     return live.heldPads[index]
                 }
@@ -1028,6 +1071,25 @@ public final class SamplerSession {
                 if pad >= 0 { engine.release(pad: pad, semitones: Double(note - 60), source: .midi) }
             case .joystickX(let value):
                 engine.setBend(semitones: value * 2)
+            case .disconnected:
+                let (padsToRelease, keysToRelease) = routing.withLock { live -> ([Int], [(Int, Int)]) in
+                    var pads: [Int] = []
+                    for i in live.heldPads.indices where live.heldPads[i] >= 0 {
+                        pads.append(live.heldPads[i])
+                        live.heldPads[i] = -1
+                    }
+                    var keys: [(Int, Int)] = []
+                    for note in live.heldKeys.indices where live.heldKeys[note] >= 0 {
+                        keys.append((live.heldKeys[note], note))
+                        live.heldKeys[note] = -1
+                    }
+                    return (pads, keys)
+                }
+                for pad in padsToRelease { engine.release(pad: pad, source: .midi) }
+                for (pad, note) in keysToRelease {
+                    engine.release(pad: pad, semitones: Double(note - 60), source: .midi)
+                }
+                engine.setBend(semitones: 0)
             default:
                 break
             }
@@ -1037,6 +1099,23 @@ public final class SamplerSession {
 
     /// Set by the crate while it is on screen, so knobs and pads browse records there.
     @ObservationIgnored public var crateControl: ((MIDIControlEvent) -> Bool)?
+    @ObservationIgnored private var crateControlToken: UUID?
+
+    /// Registers a crate MIDI handler and returns an ownership token so overlapping page
+    /// transitions cannot clear a newer view's handler.
+    @discardableResult
+    public func registerCrateControl(_ handler: @escaping (MIDIControlEvent) -> Bool) -> UUID {
+        let token = UUID()
+        crateControlToken = token
+        crateControl = handler
+        return token
+    }
+
+    public func unregisterCrateControl(_ token: UUID) {
+        guard crateControlToken == token else { return }
+        crateControlToken = nil
+        crateControl = nil
+    }
 
     /// Fires for every message from the controller, knobs and joystick included.
     @ObservationIgnored public var onMIDIActivity: (() -> Void)?
@@ -1055,7 +1134,6 @@ public final class SamplerSession {
             master.djFilter = min(max(master.djFilter + value, -1), 1)
             engine.setMaster(KernelMapping.master(master))
         case .disconnected:
-            engine.allNotesOff()
             engine.setBend(semitones: 0)
             engine.setMaster(KernelMapping.master(project.master))
         default:

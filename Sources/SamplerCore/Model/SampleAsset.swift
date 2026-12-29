@@ -10,14 +10,23 @@ public struct MusicalKey: Codable, Hashable, Sendable {
         self.isMinor = isMinor
     }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawTonic = try container.decode(Int.self, forKey: .tonic)
+        self.tonic = ((rawTonic % 12) + 12) % 12
+        self.isMinor = try container.decode(Bool.self, forKey: .isMinor)
+    }
+
     public var name: String {
         let names = ["C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"]
-        return names[tonic] + (isMinor ? "m" : "")
+        let safeTonic = ((tonic % 12) + 12) % 12
+        return names[safeTonic] + (isMinor ? "m" : "")
     }
 
     /// Camelot wheel position, 1...12.
     public var camelotNumber: Int {
-        let relativeMajor = isMinor ? (tonic + 3) % 12 : tonic
+        let safeTonic = ((tonic % 12) + 12) % 12
+        let relativeMajor = isMinor ? (safeTonic + 3) % 12 : safeTonic
         return ((relativeMajor * 7) % 12 + 7) % 12 + 1
     }
 

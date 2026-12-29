@@ -19,7 +19,12 @@ public struct LibraryQuery: Hashable, Sendable {
 
     public init() {}
     public var isFiltering: Bool {
-        !text.isEmpty || !tags.isEmpty || favoritesOnly || !kinds.isEmpty || bpm != nil || compatibleKey != nil
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || tags.contains { !TagMath.key($0).isEmpty }
+            || favoritesOnly
+            || !kinds.isEmpty
+            || bpm != nil
+            || compatibleKey != nil
     }
 }
 
@@ -113,11 +118,14 @@ public final class SampleLibrary {
     public private(set) var tags: [TagCount] = []
     /// `query` applied to `assets`, grouped into sleeves and divider sections.
     public private(set) var crate: [CrateSection] = []
+    public private(set) var canRestoreDeletion = false
     public var query = LibraryQuery() {
         didSet {
             if isLoaded { rebuildCrate() }
         }
     }
+    /// Called on the main actor when assets are deleted, restored, or updated.
+    @ObservationIgnored public var onAssetsChanged: ((Set<UUID>) -> Void)?
 
     public init(root: URL) {
         self.root = root
@@ -154,6 +162,7 @@ public final class SampleLibrary {
             return lhs.id.uuidString < rhs.id.uuidString
         }
         assets = normalized
+        rebuildAssetIndex()
         tags = TagMath.counts(in: assets)
         rebuildCrate()
         isLoaded = true
@@ -164,9 +173,16 @@ public final class SampleLibrary {
     @ObservationIgnored private let isPreview: Bool
     @ObservationIgnored private nonisolated let coverAvailability = CoverAvailability()
     @ObservationIgnored private var crateCache = CrateCache()
-    @ObservationIgnored private var deletionStack: [[DeletedSample]] = []
+    @ObservationIgnored private var assetByID: [UUID: SampleAsset] = [:]
+    @ObservationIgnored private var deletionStack: [DeletionBatch] = []
+    @ObservationIgnored private var factoryInstallTask: Task<Void, Never>?
     private var previewBuffers: [UUID: SampleBuffer] = [:]
     @ObservationIgnored private nonisolated(unsafe) var previewCovers: [String: URL] = [:]
+
+    private struct DeletionBatch {
+        var id: UUID
+        var records: [DeletedSample]
+    }
 
     private struct DeletedSample {
         var asset: SampleAsset
@@ -196,20 +212,32 @@ public final class SampleLibrary {
             return
         }
         let loaded = await disk.loadAll()
-        bufferCache.removeAll()
-        coverAvailability.replace(loaded.coverHashes)
-        assets = loaded.assets
-        crateCache.invalidateAll()
-        isLoaded = true
-        rebuildAll()
+        if loaded.coversReadable {
+            coverAvailability.replace(loaded.coverHashes)
+        }
+        if loaded.samplesReadable {
+            bufferCache.removeAll()
+            assets = loaded.assets
+            rebuildAssetIndex()
+            crateCache.invalidateAll()
+            isLoaded = true
+            rebuildAll()
+        } else if !isLoaded {
+            isLoaded = true
+            rebuildAll()
+        }
         Task.detached(priority: .utility) {
             Pinyin.warmUp()
         }
     }
 
-    public func asset(_ id: UUID) -> SampleAsset? { assets.first { $0.id == id } }
+    public func asset(_ id: UUID) -> SampleAsset? { assetByID[id] }
     public nonisolated func audioURL(for id: UUID) -> URL {
         root.appendingPathComponent("Samples/\(id.uuidString)/audio.wav")
+    }
+
+    private nonisolated func sampleDirectory(for id: UUID) -> URL {
+        root.appendingPathComponent("Samples/\(id.uuidString)", isDirectory: true)
     }
 
     public nonisolated func coverURL(for source: SourceInfo) -> URL? {
@@ -485,12 +513,14 @@ public final class SampleLibrary {
         var asset = assets[index]
         change(&asset)
         asset.id = id
-        asset.tags = TagMath.normalized(asset.tags)
+        asset = SampleMeta.sanitize(asset)
         asset.updatedAt = Date()
         assets[index] = asset
+        assetByID[id] = asset
         crateCache.invalidate(id)
         if !isPreview { disk.enqueueMetadataWrite(asset) }
         if isLoaded { rebuildAll() } else { tags = TagMath.counts(in: assets) }
+        onAssetsChanged?([id])
     }
 
     /// Bumps the use count and `lastUsedAt`.
@@ -498,6 +528,7 @@ public final class SampleLibrary {
         guard let index = assets.firstIndex(where: { $0.id == id }) else { return }
         assets[index].useCount += 1
         assets[index].lastUsedAt = Date()
+        assetByID[id] = assets[index]
         if !isPreview { disk.enqueueMetadataWrite(assets[index]) }
     }
 
@@ -564,63 +595,75 @@ public final class SampleLibrary {
         let targets = assets.filter { ids.contains($0.id) }
             .sorted { $0.id.uuidString < $1.id.uuidString }
         guard !targets.isEmpty else { return }
+        let targetIDs = Set(targets.map(\.id))
 
         if isPreview {
             let records = targets.map { asset in
-                DeletedSample(asset: asset, originalURL: audioURL(for: asset.id), trashURL: nil)
+                DeletedSample(asset: asset, originalURL: sampleDirectory(for: asset.id), trashURL: nil)
             }
-            deletionStack.append(records)
-            assets.removeAll { ids.contains($0.id) }
+            deletionStack.append(DeletionBatch(id: UUID(), records: records))
+            canRestoreDeletion = !deletionStack.isEmpty
+            assets.removeAll { targetIDs.contains($0.id) }
+            rebuildAssetIndex()
             rebuildAll()
+            onAssetsChanged?(targetIDs)
             return
         }
 
         let trashMap = try await disk.trashSamples(targets.map(\.id))
         let records = targets.map { asset -> DeletedSample in
             let trashURL: URL? = trashMap[asset.id] ?? nil
-            return DeletedSample(asset: asset, originalURL: audioURL(for: asset.id), trashURL: trashURL)
+            return DeletedSample(asset: asset, originalURL: sampleDirectory(for: asset.id), trashURL: trashURL)
         }
-        deletionStack.append(records)
-        assets.removeAll { ids.contains($0.id) }
+        deletionStack.append(DeletionBatch(id: UUID(), records: records))
+        canRestoreDeletion = !deletionStack.isEmpty
+        assets.removeAll { targetIDs.contains($0.id) }
+        rebuildAssetIndex()
         for asset in targets {
             bufferCache.remove(asset.id)
             crateCache.invalidate(asset.id)
         }
         rebuildAll()
+        onAssetsChanged?(targetIDs)
     }
 
     public func restoreLastDeletion() async throws {
         guard let batch = deletionStack.last else { return }
+        let restoredIDs = Set(batch.records.map(\.asset.id))
         if isPreview {
             let existing = Set(assets.map(\.id))
-            assets.append(contentsOf: batch.map(\.asset).filter { !existing.contains($0.id) })
+            assets.append(contentsOf: batch.records.map(\.asset).filter { !existing.contains($0.id) })
             sortAssets()
-            deletionStack.removeLast()
-            for entry in batch { crateCache.invalidate(entry.asset.id) }
+            deletionStack.removeAll { $0.id == batch.id }
+            canRestoreDeletion = !deletionStack.isEmpty
+            for entry in batch.records { crateCache.invalidate(entry.asset.id) }
             rebuildAll()
+            onAssetsChanged?(restoredIDs)
             return
         }
 
         let existing = Set(assets.map(\.id))
         var movables: [(original: URL, trash: URL)] = []
-        for entry in batch where !existing.contains(entry.asset.id) {
+        for entry in batch.records where !existing.contains(entry.asset.id) {
             guard let trash = entry.trashURL else { throw LibraryError.notFound }
             movables.append((entry.originalURL, trash))
         }
         if !movables.isEmpty {
             try await disk.restoreSamples(movables)
         }
-        assets.append(contentsOf: batch.map(\.asset).filter { !existing.contains($0.id) })
+        let currentExisting = Set(assets.map(\.id))
+        assets.append(contentsOf: batch.records.map(\.asset).filter { !currentExisting.contains($0.id) })
         sortAssets()
-        deletionStack.removeLast()
-        for entry in batch {
+        deletionStack.removeAll { $0.id == batch.id }
+        canRestoreDeletion = !deletionStack.isEmpty
+        for entry in batch.records {
             bufferCache.remove(entry.asset.id)
             crateCache.invalidate(entry.asset.id)
+            disk.enqueueMetadataWrite(entry.asset)
         }
         rebuildAll()
+        onAssetsChanged?(restoredIDs)
     }
-
-    public var canRestoreDeletion: Bool { !deletionStack.isEmpty }
 
     /// Shared, cached decode of the stored file.
     public func buffer(for id: UUID) async throws -> SampleBuffer {
@@ -725,13 +768,37 @@ public final class SampleLibrary {
     /// Installs the factory kits once. Deleted factory samples stay deleted.
     public func installFactoryKitsIfNeeded() async {
         guard !isPreview else { return }
-        let kits = await Task.detached(priority: .utility) {
-            DrumSynth.kits()
-        }.value
-        await installFactoryKits(kits)
+        if let existing = factoryInstallTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let kits = await Task.detached(priority: .utility) {
+                DrumSynth.kits()
+            }.value
+            await self.installFactoryKitsInternal(kits)
+            self.factoryInstallTask = nil
+        }
+        factoryInstallTask = task
+        await task.value
     }
 
     internal func installFactoryKits(_ kits: [DrumSynth.Kit]) async {
+        guard !isPreview, !kits.isEmpty else { return }
+        if let existing = factoryInstallTask {
+            await existing.value
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.installFactoryKitsInternal(kits)
+            self.factoryInstallTask = nil
+        }
+        factoryInstallTask = task
+        await task.value
+    }
+
+    private func installFactoryKitsInternal(_ kits: [DrumSynth.Kit]) async {
         guard !isPreview, !kits.isEmpty else { return }
         guard let initialState = await disk.loadFactoryState() else { return }
         var installed = initialState.installed
@@ -808,9 +875,15 @@ public final class SampleLibrary {
             if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
             return lhs.id.uuidString < rhs.id.uuidString
         }
+        rebuildAssetIndex()
+    }
+
+    private func rebuildAssetIndex() {
+        assetByID = Dictionary(assets.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     }
 
     private func rebuildAll() {
+        rebuildAssetIndex()
         tags = TagMath.counts(in: assets)
         rebuildCrate()
     }

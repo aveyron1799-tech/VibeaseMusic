@@ -286,4 +286,43 @@ struct ProjectStoreTests {
             Issue.record("unexpected error \(error)")
         }
     }
+
+    @Test
+    func writeFailureRetriesOnFlushAndMismatchedFileIDIsRejected() throws {
+        let root = try makeProjectTempDirectory()
+        defer {
+            let projectsDir = root.appendingPathComponent("Projects", isDirectory: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: projectsDir.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let projectsDir = root.appendingPathComponent("Projects", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+        let store = ProjectStore(root: root)
+
+        let project = SamplerProject(name: "待重试工程", bpm: 900)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: projectsDir.path)
+        store.save(project)
+        store.flush()
+        #expect(!FileManager.default.fileExists(atPath: projectsDir.appendingPathComponent("\(project.id.uuidString).json").path))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: projectsDir.path)
+        store.flush()
+        let listed = store.list()
+        #expect(listed.count == 1)
+        #expect(listed.first?.bpm == SamplerConstants.bpmRange.upperBound)
+
+        // Copy project JSON under a different UUID filename: list() skips it and load(otherID) rejects it.
+        let spoofID = UUID()
+        let srcURL = projectsDir.appendingPathComponent("\(project.id.uuidString).json")
+        let dstURL = projectsDir.appendingPathComponent("\(spoofID.uuidString).json")
+        try FileManager.default.copyItem(at: srcURL, to: dstURL)
+        #expect(store.list().map(\.id) == [project.id])
+        do {
+            _ = try store.load(spoofID)
+            Issue.record("mismatched file UUID should throw")
+        } catch LibraryError.storageFailed {
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
+    }
 }

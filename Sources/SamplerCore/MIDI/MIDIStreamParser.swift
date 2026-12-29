@@ -14,11 +14,14 @@ enum ParsedMIDIMessage: Equatable, Sendable {
 }
 
 struct MIDIStreamParser {
+    static let maxSysExLength = 65_536
+
     private var runningStatus: UInt8?
     private var activeStatus: UInt8?
     private var expectedData = 0
     private var data: [UInt8] = []
     private var inSysEx = false
+    private var droppingSysEx = false
     private var sysExData: [UInt8] = []
 
     init() {
@@ -52,10 +55,13 @@ struct MIDIStreamParser {
 
         if inSysEx {
             if byte == 0xF7 {
-                sysExData.append(byte)
-                output.append(.sysEx(sysExData))
+                if !droppingSysEx, sysExData.count < Self.maxSysExLength {
+                    sysExData.append(byte)
+                    output.append(.sysEx(sysExData))
+                }
                 sysExData.removeAll(keepingCapacity: true)
                 inSysEx = false
+                droppingSysEx = false
                 runningStatus = nil
                 activeStatus = nil
                 return
@@ -63,14 +69,23 @@ struct MIDIStreamParser {
             if byte == 0xF0 {
                 sysExData.removeAll(keepingCapacity: true)
                 sysExData.append(byte)
+                droppingSysEx = false
                 return
             }
             if byte < 0x80 {
-                sysExData.append(byte)
+                if !droppingSysEx {
+                    if sysExData.count + 1 < Self.maxSysExLength {
+                        sysExData.append(byte)
+                    } else {
+                        sysExData.removeAll(keepingCapacity: true)
+                        droppingSysEx = true
+                    }
+                }
                 return
             }
             sysExData.removeAll(keepingCapacity: true)
             inSysEx = false
+            droppingSysEx = false
             runningStatus = nil
             activeStatus = nil
         }
@@ -90,6 +105,7 @@ struct MIDIStreamParser {
             switch byte {
             case 0xF0:
                 inSysEx = true
+                droppingSysEx = false
                 sysExData.removeAll(keepingCapacity: true)
                 sysExData.append(byte)
             case 0xF1, 0xF3:

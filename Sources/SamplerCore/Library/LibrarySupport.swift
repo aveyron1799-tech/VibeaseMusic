@@ -27,8 +27,36 @@ enum SampleMeta {
         } else {
             assetData = data
         }
-        let asset = try JSONDecoder().decode(SampleAsset.self, from: assetData)
-        return Document(asset: asset, version: version)
+        let decoded = try JSONDecoder().decode(SampleAsset.self, from: assetData)
+        return Document(asset: sanitize(decoded), version: version)
+    }
+
+    static func sanitize(_ original: SampleAsset) -> SampleAsset {
+        var asset = original
+        if !asset.sampleRate.isFinite || asset.sampleRate <= 0 {
+            asset.sampleRate = 44_100
+        }
+        asset.channelCount = max(asset.channelCount, 1)
+        asset.frameCount = max(asset.frameCount, 0)
+        asset.startFrame = clamp(asset.startFrame, 0, asset.frameCount)
+        asset.endFrame = clamp(asset.endFrame, asset.startFrame, asset.frameCount)
+        if !asset.sourceOffset.isFinite || asset.sourceOffset < 0 {
+            asset.sourceOffset = 0
+        }
+        asset.slices = asset.slices
+            .map { SliceMarker(id: $0.id, frame: clamp($0.frame, 0, max(asset.frameCount - 1, 0))) }
+            .sorted { lhs, rhs in
+                if lhs.frame != rhs.frame { return lhs.frame < rhs.frame }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+        if let bpm = asset.bpm {
+            asset.bpm = (bpm.isFinite && bpm >= 1 && bpm <= 999) ? bpm : nil
+        }
+        if let key = asset.key {
+            asset.key = MusicalKey(tonic: key.tonic, isMinor: key.isMinor)
+        }
+        asset.tags = TagMath.normalized(asset.tags)
+        return asset
     }
 
     static func encode(_ asset: SampleAsset, preserving existing: Data?) throws -> Data {
@@ -59,6 +87,22 @@ enum SampleMeta {
 
 enum CoverImage {
     static let maxPixelSize = 1000
+
+    static func isValidJPEG(at url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              (values.fileSize ?? 0) >= 4,
+              let handle = try? FileHandle(forReadingFrom: url) else {
+            return false
+        }
+        defer { try? handle.close() }
+        guard let header = try? handle.read(upToCount: 2),
+              header.count == 2,
+              header[0] == 0xFF, header[1] == 0xD8 else {
+            return false
+        }
+        return true
+    }
 
     static func encodeJPEG(_ data: Data) -> Data? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
@@ -126,26 +170,17 @@ enum Pinyin {
         var sortKey: String
     }
 
-    static func info(for raw: String, charCache: inout [Character: String]) -> Info {
+    static func info(for raw: String) -> Info {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return Info(initial: "#", sortKey: "") }
-        var latin = ""
-        latin.reserveCapacity(trimmed.count * 2)
-        for character in trimmed {
-            if character.isASCII {
-                latin.append(character)
-                continue
-            }
-            if let cached = charCache[character] {
-                latin.append(cached)
-                continue
-            }
-            let mutable = NSMutableString(string: String(character))
+        let latin: String
+        if trimmed.allSatisfy(\.isASCII) {
+            latin = trimmed
+        } else {
+            let mutable = NSMutableString(string: trimmed)
             CFStringTransform(mutable, nil, kCFStringTransformMandarinLatin, false)
             CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
-            let transformed = (mutable as String).trimmingCharacters(in: .whitespacesAndNewlines)
-            charCache[character] = transformed
-            latin.append(transformed)
+            latin = (mutable as String).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let folded = latin.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
         let first = folded.first.map(String.init)?.uppercased() ?? "#"
@@ -155,8 +190,7 @@ enum Pinyin {
     }
 
     static func warmUp() {
-        var cache: [Character: String] = [:]
-        _ = info(for: "中", charCache: &cache)
+        _ = info(for: "中")
     }
 }
 
@@ -253,7 +287,7 @@ enum ExportNaming {
         let artist = asset.source.artist.trimmingCharacters(in: .whitespacesAndNewlines)
         if !artist.isEmpty { parts.append(artist) }
         var details: [String] = []
-        if let bpm = asset.bpm, bpm.isFinite, bpm > 0 {
+        if let bpm = asset.bpm, bpm.isFinite, bpm >= 1, bpm <= 999 {
             let rounded = (bpm * 10).rounded() / 10
             let value = rounded == rounded.rounded()
                 ? String(Int(rounded))

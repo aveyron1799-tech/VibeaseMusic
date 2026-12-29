@@ -1020,4 +1020,70 @@ struct LibraryTests {
         print(String(format: "crate5000 first=%.2fms artist=%.2fms filter=%.2fms",
                      firstMs, secondMs, thirdMs))
     }
+
+    @Test @MainActor
+    func deleteRestoreSurvivesDiskReloadAndPreservesPendingEdits() async throws {
+        let root = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = SampleLibrary(root: root)
+        await library.load()
+
+        let buffer = makeBuffer(frames: 4_410, sampleRate: 44_100, channels: 2)
+        let draft = SampleDraft(
+            name: "初始名称",
+            source: SourceInfo(kind: .imported, title: "Demo", originalFileName: "demo.wav"),
+            buffer: buffer,
+            region: 0..<4_410
+        )
+        let added = try await library.add(draft)
+        library.update(added.id) {
+            $0.name = "改名后"
+            $0.tags = ["鼓组"]
+        }
+        // Delete immediately while the 300ms metadata write is still pending.
+        try await library.delete([added.id])
+        #expect(library.canRestoreDeletion)
+        #expect(library.assets.isEmpty)
+
+        try await library.restoreLastDeletion()
+        #expect(!library.canRestoreDeletion)
+        #expect(library.asset(added.id)?.name == "改名后")
+        library.flush()
+
+        // Reload from disk in a brand-new instance to ensure Samples/<uuid>/audio.wav + meta.json are intact.
+        let reloaded = SampleLibrary(root: root)
+        await reloaded.load()
+        let restored = try #require(reloaded.asset(added.id))
+        #expect(restored.name == "改名后")
+        #expect(restored.tags == ["鼓组"])
+        let restoredBuffer = try await reloaded.buffer(for: added.id)
+        #expect(restoredBuffer.frameCount == buffer.frameCount)
+    }
+
+    @Test
+    func oversizedBufferPolyphonePinyinAndCorruptMetaAreHandledSafely() async throws {
+        let cache = SampleBufferCache(byteLimit: 400)
+        let id = UUID()
+        let big = makeBuffer(frames: 100, channels: 2) // 100 frames * 2 ch * 4 bytes = 800 bytes > 400
+        let decoded = try await cache.buffer(for: id) { big }
+        #expect(decoded.frameCount == 100)
+        #expect(cache.cachedByteCount == 0)
+
+        let cq = Pinyin.info(for: "重庆")
+        #expect(cq.initial == "C")
+
+        var blankQuery = LibraryQuery()
+        blankQuery.text = "   "
+        blankQuery.tags = ["  "]
+        #expect(!blankQuery.isFiltering)
+
+        let badAsset = makeAsset(name: "极端", trackID: 1, title: "极端", artist: "测试",
+                                 bpm: 1e300, key: MusicalKey(tonic: 99, isMinor: true))
+        let encoded = try SampleMeta.encode(badAsset, preserving: nil)
+        let doc = try SampleMeta.decode(encoded)
+        #expect(doc.asset.bpm == nil)
+        #expect(doc.asset.key?.tonic == 3)
+        #expect(doc.asset.key?.name == "E♭m")
+        #expect(!ExportNaming.filename(for: badAsset).isEmpty)
+    }
 }

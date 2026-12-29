@@ -44,7 +44,9 @@ public final class ProjectStore: @unchecked Sendable {
     public func list() -> [ProjectSummary] {
         onQueue {
             self.flushPendingOnQueue()
-            return self.readAllTolerant().map(Self.summary).sorted(by: Self.summaryOrder)
+            return self.readAllTolerant()
+                .map { Self.summary(ProjectValidator.repair($0)) }
+                .sorted(by: Self.summaryOrder)
         }
     }
 
@@ -65,7 +67,7 @@ public final class ProjectStore: @unchecked Sendable {
                probe.version > SamplerProject.currentVersion {
                 throw ProjectStoreError.unsupportedVersion(probe.version)
             }
-            var project: SamplerProject
+            let project: SamplerProject
             do {
                 project = try JSONDecoder().decode(SamplerProject.self, from: data)
             } catch {
@@ -73,6 +75,9 @@ public final class ProjectStore: @unchecked Sendable {
             }
             if project.version > SamplerProject.currentVersion {
                 throw ProjectStoreError.unsupportedVersion(project.version)
+            }
+            guard project.id == id else {
+                throw LibraryError.storageFailed(String(localized: "工程文件标识不匹配"))
             }
             return ProjectValidator.repair(project)
         }
@@ -97,21 +102,26 @@ public final class ProjectStore: @unchecked Sendable {
     }
 
     public func delete(_ id: UUID) throws {
-        lock.lock()
-        pending.removeValue(forKey: id)
-        pendingOrder.removeAll { $0 == id }
-        lock.unlock()
-
         try onQueueThrowing {
-            self.flushPendingOnQueue()
+            self.flushPendingOnQueue(excluding: id)
             let url = self.fileURL(id)
             let fm = FileManager.default
-            guard fm.fileExists(atPath: url.path) else { throw LibraryError.notFound }
+            guard fm.fileExists(atPath: url.path) else {
+                self.lock.lock()
+                self.pending.removeValue(forKey: id)
+                self.pendingOrder.removeAll { $0 == id }
+                self.lock.unlock()
+                throw LibraryError.notFound
+            }
             do {
                 try fm.removeItem(at: url)
             } catch {
                 throw LibraryError.storageFailed(StorageReason.readable(error))
             }
+            self.lock.lock()
+            self.pending.removeValue(forKey: id)
+            self.pendingOrder.removeAll { $0 == id }
+            self.lock.unlock()
         }
     }
 
@@ -153,33 +163,64 @@ public final class ProjectStore: @unchecked Sendable {
         return try queue.sync(execute: body)
     }
 
-    private func takePendingIfAny() -> [(UUID, SamplerProject)]? {
+    private func takePendingIfAny(excluding excludedID: UUID? = nil) -> [(UUID, SamplerProject)]? {
         lock.lock()
         defer { lock.unlock() }
-        if pending.isEmpty {
-            drainActive = false
+        let keys = pendingOrder.filter { $0 != excludedID }
+        if keys.isEmpty {
+            if pending.isEmpty { drainActive = false }
             return nil
         }
-        let batch = pendingOrder.compactMap { id in pending[id].map { (id, $0) } }
-        pending.removeAll(keepingCapacity: true)
-        pendingOrder.removeAll(keepingCapacity: true)
+        var batch: [(UUID, SamplerProject)] = []
+        batch.reserveCapacity(keys.count)
+        for id in keys {
+            if let project = pending.removeValue(forKey: id) {
+                batch.append((id, project))
+            }
+        }
+        pendingOrder.removeAll { $0 != excludedID }
+        if pending.isEmpty { drainActive = false }
         return batch
     }
 
-    private func drainPending() {
-        while let batch = takePendingIfAny() {
-            for (_, project) in batch {
-                try? write(project)
+    private func requeueFailed(_ failed: [(UUID, SamplerProject)]) {
+        guard !failed.isEmpty else { return }
+        lock.lock()
+        for (id, project) in failed where pending[id] == nil {
+            pending[id] = project
+            if !pendingOrder.contains(id) {
+                pendingOrder.append(id)
             }
         }
+        lock.unlock()
     }
 
-    private func flushPendingOnQueue() {
+    private func drainPending() {
+        var failed: [(UUID, SamplerProject)] = []
         while let batch = takePendingIfAny() {
-            for (_, project) in batch {
-                try? write(project)
+            for (id, project) in batch {
+                do {
+                    try write(project)
+                } catch {
+                    failed.append((id, project))
+                }
             }
         }
+        requeueFailed(failed)
+    }
+
+    private func flushPendingOnQueue(excluding excludedID: UUID? = nil) {
+        var failed: [(UUID, SamplerProject)] = []
+        while let batch = takePendingIfAny(excluding: excludedID) {
+            for (id, project) in batch {
+                do {
+                    try write(project)
+                } catch {
+                    failed.append((id, project))
+                }
+            }
+        }
+        requeueFailed(failed)
     }
 
     private func fileURL(_ id: UUID) -> URL {
@@ -204,9 +245,12 @@ public final class ProjectStore: @unchecked Sendable {
         ) else { return [] }
         var projects: [SamplerProject] = []
         for url in urls where url.pathExtension.lowercased() == "json" {
-            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+            let stem = url.deletingPathExtension().lastPathComponent
+            guard let fileID = UUID(uuidString: stem),
+                  (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
                   let data = try? Data(contentsOf: url),
-                  let project = try? JSONDecoder().decode(SamplerProject.self, from: data) else {
+                  let project = try? JSONDecoder().decode(SamplerProject.self, from: data),
+                  project.id == fileID else {
                 continue
             }
             projects.append(project)

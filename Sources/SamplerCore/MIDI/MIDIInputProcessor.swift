@@ -245,6 +245,11 @@ struct MIDIInputProcessor: Sendable {
                 bind(address, to: target)
                 result.learned = (address, target)
                 return result
+            case .pitchBend(let channel, _):
+                let address = MIDIAddress(kind: .pitchBend, channel: channel, number: 0)
+                bind(address, to: target)
+                result.learned = (address, target)
+                return result
             case .noteOff:
                 return result
             default:
@@ -302,14 +307,13 @@ struct MIDIInputProcessor: Sendable {
                 result.needsProgramQuery = true
             }
         case .controlChange(_, let controller, let value):
-            result.needsProgramQuery = true
             switch controller {
             case 1:
                 result.events.append(.joystickY(bipolarCC(value)))
             case 64:
                 result.events.append(.sustain(value >= 64))
             default:
-                break
+                result.needsProgramQuery = true
             }
         case .pitchBend(_, let value):
             result.events.append(.joystickX(pitchNormalized(value)))

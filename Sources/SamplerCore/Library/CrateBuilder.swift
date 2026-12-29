@@ -10,7 +10,6 @@ struct CrateCache {
     private var searchTexts: [UUID: String] = [:]
     private var tagKeys: [UUID: Set<String>] = [:]
     private var pinyin: [String: Pinyin.Info] = [:]
-    private var charCache: [Character: String] = [:]
 
     mutating func invalidate(_ id: UUID) {
         assets.removeValue(forKey: id)
@@ -55,7 +54,7 @@ struct CrateCache {
 
     mutating func pinyinInfo(_ raw: String) -> Pinyin.Info {
         if let cached = pinyin[raw] { return cached }
-        let info = Pinyin.info(for: raw, charCache: &charCache)
+        let info = Pinyin.info(for: raw)
         pinyin[raw] = info
         return info
     }
@@ -134,7 +133,7 @@ enum CrateBuilder {
                 groups[index].source = latest.source
                 groups[index].latestDate = latest.createdAt
             }
-            groups[index].bpm = groups[index].assets.compactMap(\.bpm).first
+            groups[index].bpm = groups[index].assets.compactMap(\.bpm).first { $0.isFinite && $0 >= 1 && $0 <= 999 }
             groups[index].keySignature = groups[index].assets.compactMap(\.key).first
         }
 
@@ -187,7 +186,7 @@ enum CrateBuilder {
                                      primary: title.sortKey,
                                      number: 0, date: group.latestDate)
             case .bpm:
-                if let bpm = group.bpm, bpm.isFinite {
+                if let bpm = group.bpm, bpm.isFinite, bpm >= 1, bpm <= 999 {
                     let low = Int((bpm / 10).rounded(.down)) * 10
                     let bucket: Bucket
                     if let cached = bpmBuckets[low] {
