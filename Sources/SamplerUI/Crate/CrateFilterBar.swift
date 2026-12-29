@@ -12,12 +12,13 @@ struct CrateFilterBar: View {
     @State private var showKindsPopover = false
     @State private var showBPMPopover = false
     @State private var showTagsPopover = false
-    @State private var showTagManager = false
+    @FocusState private var searchFocused: Bool
 
     private var query: LibraryQuery { session.library.query }
 
     private var selectedPadKey: MusicalKey? {
-        guard let assetID = session.project.pads[session.selectedPad].assetID else { return nil }
+        guard session.project.pads.indices.contains(session.selectedPad),
+              let assetID = session.project.pads[session.selectedPad].assetID else { return nil }
         return session.library.asset(assetID)?.key
     }
 
@@ -46,6 +47,9 @@ struct CrateFilterBar: View {
                 .textFieldStyle(.plain)
                 .font(SK.body)
                 .foregroundStyle(SK.ink)
+                .focused($searchFocused)
+                .onSubmit { searchFocused = false }
+                .onExitCommand { searchFocused = false }
                 if !query.text.isEmpty {
                     Button {
                         session.library.query.text = ""
@@ -62,16 +66,18 @@ struct CrateFilterBar: View {
             .frame(minWidth: 165, maxWidth: 250, minHeight: SK.keyHeight, maxHeight: SK.keyHeight)
             .skWell(radius: SK.keyRadius)
 
-            // Sort selector
-            SKSegmented(
-                options: CrateSort.allCases,
-                selection: Binding(
-                    get: { session.library.query.sort },
-                    set: { session.library.query.sort = $0 }
-                ),
-                light: SK.ivory
-            ) { CrateFormatters.sortTitle($0) }
-            .accessibilityLabel("排序方式")
+            // Sort selector applies only to 3D crate grouping; list mode is sorted exclusively by table headers.
+            if state.viewMode == .crate {
+                SKSegmented(
+                    options: CrateSort.allCases,
+                    selection: Binding(
+                        get: { session.library.query.sort },
+                        set: { session.library.query.sort = $0 }
+                    ),
+                    light: SK.ivory
+                ) { CrateFormatters.sortTitle($0) }
+                .accessibilityLabel("排序方式")
+            }
 
             // Favourites filter
             SKIconKey(
@@ -151,7 +157,7 @@ struct CrateFilterBar: View {
             .help(selectedPadKey.map { "只显示与当前打击垫调性（\($0.camelot) \($0.name)）相配的采样" }
                   ?? "当前选中的打击垫没有调性信息")
 
-            // Tag filter & manager
+            // Tag filter & manager unified into a single popover with two switchable pages.
             Button {
                 showTagsPopover.toggle()
             } label: {
@@ -169,13 +175,7 @@ struct CrateFilterBar: View {
             .buttonStyle(.skKey(isOn: !query.tags.isEmpty, light: SK.ivory, padding: 8))
             .help("按标签筛选或管理全局标签")
             .popover(isPresented: $showTagsPopover, arrowEdge: .bottom) {
-                TagFilterPopover(session: session, onOpenManager: {
-                    showTagsPopover = false
-                    showTagManager = true
-                })
-            }
-            .popover(isPresented: $showTagManager, arrowEdge: .bottom) {
-                TagManagerPopover(session: session)
+                TagFilterAndManagerPopover(session: session)
             }
 
             Spacer(minLength: 4)
@@ -418,8 +418,7 @@ private struct BPMFilterPopover: View {
                     let isSelected = session.library.query.bpm == range
                     Button {
                         session.library.query.bpm = range
-                        minText = "\(Int(range.lowerBound))"
-                        maxText = "\(Int(range.upperBound))"
+                        syncInputs(from: range)
                     } label: {
                         HStack {
                             Text(label)
@@ -446,23 +445,69 @@ private struct BPMFilterPopover: View {
         .background(SK.panelBottom)
         .environment(\.colorScheme, .dark)
         .onAppear {
-            if let current = session.library.query.bpm {
-                minText = "\(Int(current.lowerBound))"
-                maxText = "\(Int(current.upperBound))"
-            }
+            syncInputs(from: session.library.query.bpm)
+        }
+        .onChange(of: session.library.query.bpm) { _, next in
+            syncInputs(from: next)
         }
     }
 
+    private func syncInputs(from range: ClosedRange<Double>?) {
+        if let range {
+            minText = formatFieldValue(range.lowerBound)
+            maxText = formatFieldValue(range.upperBound)
+        } else {
+            minText = ""
+            maxText = ""
+        }
+    }
+
+    private func formatFieldValue(_ value: Double) -> String {
+        let rounded = (value * 10).rounded() / 10
+        if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+            return "\(Int(rounded))"
+        }
+        return String(format: "%.1f", rounded)
+    }
+
     private func applyCustom() {
-        let low = Double(minText.filter { $0.isNumber || $0 == "." }) ?? 40
-        let high = Double(maxText.filter { $0.isNumber || $0 == "." }) ?? 240
-        let lo = min(max(min(low, high), 40), 240)
-        let hi = min(max(max(low, high), 40), 240)
+        let cleanMin = minText.filter { $0.isNumber || $0 == "." }
+        let cleanMax = maxText.filter { $0.isNumber || $0 == "." }
+        if cleanMin.isEmpty && cleanMax.isEmpty {
+            session.library.query.bpm = nil
+            minText = ""
+            maxText = ""
+            return
+        }
+        let parsedLow = Double(cleanMin).flatMap { $0.isFinite ? $0 : nil } ?? 40
+        let parsedHigh = Double(cleanMax).flatMap { $0.isFinite ? $0 : nil } ?? 240
+        let lo = min(max(min(parsedLow, parsedHigh), 40), 240)
+        let hi = min(max(max(parsedLow, parsedHigh), 40), 240)
         session.library.query.bpm = lo...hi
+        minText = formatFieldValue(lo)
+        maxText = formatFieldValue(hi)
     }
 }
 
-private struct TagFilterPopover: View {
+/// Single popover hosting both tag filtering and global tag management as two switchable pages.
+private struct TagFilterAndManagerPopover: View {
+    let session: SamplerSession
+
+    @State private var showingManager = false
+
+    var body: some View {
+        Group {
+            if showingManager {
+                TagManagerPopover(session: session, onBack: { showingManager = false })
+            } else {
+                TagFilterPage(session: session, onOpenManager: { showingManager = true })
+            }
+        }
+        .onDisappear { showingManager = false }
+    }
+}
+
+private struct TagFilterPage: View {
     let session: SamplerSession
     let onOpenManager: () -> Void
 
@@ -490,10 +535,16 @@ private struct TagFilterPopover: View {
                 ScrollView {
                     VStack(spacing: 2) {
                         ForEach(session.library.tags) { item in
-                            let active = session.library.query.tags.contains(item.name)
+                            let itemKey = CrateFormatters.tagKey(item.name)
+                            let active = session.library.query.tags.contains { CrateFormatters.tagKey($0) == itemKey }
                             Button {
-                                if active { session.library.query.tags.remove(item.name) }
-                                else { session.library.query.tags.insert(item.name) }
+                                var updated = session.library.query
+                                if active {
+                                    updated.tags = Set(updated.tags.filter { CrateFormatters.tagKey($0) != itemKey })
+                                } else {
+                                    updated.tags.insert(item.name)
+                                }
+                                session.library.query = updated
                             } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: active ? "checkmark.square.fill" : "square")
@@ -541,16 +592,37 @@ private struct TagFilterPopover: View {
 /// Global tag manager: rename or delete tags across every sample in the library.
 struct TagManagerPopover: View {
     let session: SamplerSession
+    var onBack: (() -> Void)? = nil
 
     @State private var editingTag: String?
     @State private var draftName = ""
     @State private var confirmingDeleteTag: String?
+    @FocusState private var renameFieldFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("管理全局标签")
-                .font(SK.moduleTitle)
-                .foregroundStyle(SK.inkSecondary)
+            HStack(spacing: 8) {
+                if let onBack {
+                    Button {
+                        editingTag = nil
+                        confirmingDeleteTag = nil
+                        onBack()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("返回")
+                        }
+                        .font(SK.label)
+                        .foregroundStyle(SK.amber)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Text("管理全局标签")
+                    .font(SK.moduleTitle)
+                    .foregroundStyle(SK.inkSecondary)
+                Spacer()
+            }
 
             if session.library.tags.isEmpty {
                 Text("还没有任何标签")
@@ -567,13 +639,15 @@ struct TagManagerPopover: View {
                                         .textFieldStyle(.plain)
                                         .font(SK.body)
                                         .foregroundStyle(SK.ivory)
+                                        .focused($renameFieldFocused)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 3)
                                         .background(SK.screen, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                                         .onSubmit { commitRename(from: item.name) }
+                                        .onExitCommand { cancelRename() }
                                     Button("确定") { commitRename(from: item.name) }
                                         .buttonStyle(.skKey(height: 22, padding: 6))
-                                    Button("取消") { editingTag = nil }
+                                    Button("取消") { cancelRename() }
                                         .buttonStyle(.plain)
                                         .font(SK.label)
                                         .foregroundStyle(SK.inkSecondary)
@@ -584,9 +658,7 @@ struct TagManagerPopover: View {
                                         .lineLimit(1)
                                     Spacer()
                                     Button("删除") {
-                                        session.library.query.tags.remove(item.name)
-                                        session.library.removeTag(item.name)
-                                        confirmingDeleteTag = nil
+                                        deleteTag(item.name)
                                     }
                                     .buttonStyle(.skKey(isOn: true, light: SK.accent, height: 22, padding: 6))
                                     Button("取消") { confirmingDeleteTag = nil }
@@ -606,6 +678,7 @@ struct TagManagerPopover: View {
                                         confirmingDeleteTag = nil
                                         editingTag = item.name
                                         draftName = item.name
+                                        renameFieldFocused = true
                                     } label: {
                                         Image(systemName: "pencil")
                                             .font(.system(size: 11))
@@ -614,7 +687,7 @@ struct TagManagerPopover: View {
                                     .buttonStyle(.plain)
                                     .help("重命名标签")
                                     Button {
-                                        editingTag = nil
+                                        cancelRename()
                                         confirmingDeleteTag = item.name
                                     } label: {
                                         Image(systemName: "trash")
@@ -642,13 +715,34 @@ struct TagManagerPopover: View {
         .environment(\.colorScheme, .dark)
     }
 
+    private func cancelRename() {
+        editingTag = nil
+        renameFieldFocused = false
+    }
+
     private func commitRename(from oldName: String) {
         let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
         editingTag = nil
+        renameFieldFocused = false
         guard !trimmed.isEmpty, trimmed != oldName else { return }
-        if session.library.query.tags.remove(oldName) != nil {
-            session.library.query.tags.insert(trimmed)
-        }
         session.library.renameTag(oldName, to: trimmed)
+        let oldKey = CrateFormatters.tagKey(oldName)
+        var updatedQuery = session.library.query
+        if updatedQuery.tags.contains(where: { CrateFormatters.tagKey($0) == oldKey }) {
+            updatedQuery.tags = Set(updatedQuery.tags.filter { CrateFormatters.tagKey($0) != oldKey })
+            updatedQuery.tags.insert(trimmed)
+            session.library.query = updatedQuery
+        }
+    }
+
+    private func deleteTag(_ tagName: String) {
+        confirmingDeleteTag = nil
+        session.library.removeTag(tagName)
+        let key = CrateFormatters.tagKey(tagName)
+        var updatedQuery = session.library.query
+        if updatedQuery.tags.contains(where: { CrateFormatters.tagKey($0) == key }) {
+            updatedQuery.tags = Set(updatedQuery.tags.filter { CrateFormatters.tagKey($0) != key })
+            session.library.query = updatedQuery
+        }
     }
 }

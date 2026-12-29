@@ -58,7 +58,7 @@ enum CrateDragFactory {
             let nameStyle = NSMutableParagraphStyle()
             nameStyle.lineBreakMode = .byTruncatingTail
             NSAttributedString(string: asset.name, attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
                 .foregroundColor: NSColor(hex: 0xEFEAE1),
                 .paragraphStyle: nameStyle,
             ]).draw(in: NSRect(x: 48, y: 22, width: 158, height: 18))
@@ -103,6 +103,9 @@ struct CrateRowDragOverlay: NSViewRepresentable {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
+            if let window, window.firstResponder is NSText {
+                window.makeFirstResponder(nil)
+            }
             didDrag = false
             downPoint = convert(event.locationInWindow, from: nil)
             if event.clickCount == 2 {
@@ -197,23 +200,34 @@ struct CrateImportDropDelegate: DropDelegate {
 
     private nonisolated static func expandFolders(_ urls: [URL]) -> [URL] {
         var collected: [URL] = []
+        var seen = Set<String>()
         let fm = FileManager.default
+
+        func appendIfValid(_ candidate: URL) {
+            let standardized = candidate.standardizedFileURL
+            guard (try? standardized.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  AudioFiles.canImport(standardized),
+                  seen.insert(standardized.path).inserted else { return }
+            collected.append(standardized)
+        }
+
         for url in urls {
             let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             if !isDir {
-                if AudioFiles.canImport(url) { collected.append(url) }
+                appendIfValid(url)
                 continue
             }
             if let enumerator = fm.enumerator(
                 at: url,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
+                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
             ) {
-                for case let fileURL as URL in enumerator where AudioFiles.canImport(fileURL) {
-                    collected.append(fileURL)
+                for case let fileURL as URL in enumerator {
+                    appendIfValid(fileURL)
                 }
             }
         }
+        collected.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         return collected
     }
 }

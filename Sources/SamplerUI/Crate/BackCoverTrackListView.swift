@@ -18,24 +18,23 @@ struct BackCoverTrackListView: View {
     @State private var tagEditorAssetID: UUID?
     @FocusState private var renameFocused: Bool
 
-    private var liveAssets: [SampleAsset] {
-        sleeve.assets.map { session.library.asset($0.id) ?? $0 }
-    }
-
-    private var selectedAsset: SampleAsset? {
-        if let id = state.selectedAssetID, let match = liveAssets.first(where: { $0.id == id }) {
+    private func resolveSelectedAsset(in items: [SampleAsset]) -> SampleAsset? {
+        if let id = state.selectedAssetID, let match = items.first(where: { $0.id == id }) {
             return match
         }
-        return liveAssets.first
+        return items.first
     }
 
     var body: some View {
+        let items = sleeve.assets.map { session.library.asset($0.id) ?? $0 }
+        let selected = resolveSelectedAsset(in: items)
+
         VStack(alignment: .leading, spacing: 0) {
-            backCoverHeader
+            backCoverHeader(selectedAsset: selected)
             Rectangle().fill(SK.hairline).frame(height: 1)
-            trackList
+            trackList(items: items, selectedAsset: selected)
             Rectangle().fill(SK.hairline).frame(height: 1)
-            actionBar
+            actionBar(selectedAsset: selected)
         }
         .background {
             let shape = RoundedRectangle(cornerRadius: SK.wellRadius, style: .continuous)
@@ -43,11 +42,16 @@ struct BackCoverTrackListView: View {
                 .fill(Color(hex: 0x1A1816))
                 .overlay { shape.strokeBorder(SK.hairline, lineWidth: 1) }
         }
+        .onChange(of: renameFocused) { oldFocused, newFocused in
+            if oldFocused && !newFocused, let id = renamingAssetID {
+                commitRename(for: id)
+            }
+        }
     }
 
     // MARK: Back-Cover Header
 
-    private var backCoverHeader: some View {
+    private func backCoverHeader(selectedAsset: SampleAsset?) -> some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
@@ -71,7 +75,7 @@ struct BackCoverTrackListView: View {
                             .font(SK.readout)
                             .foregroundStyle(SK.amber.opacity(0.9))
                     }
-                    if let current = selectedAsset, !current.slices.isEmpty {
+                    if let current = selectedAsset, CrateSampleActions.hasMultipleSlices(current) {
                         Text("·")
                             .foregroundStyle(SK.inkTertiary)
                         Text("\(current.sliceRanges.count) 切片")
@@ -91,9 +95,8 @@ struct BackCoverTrackListView: View {
 
     // MARK: Track Rows (A1, A2 ... B1)
 
-    private var trackList: some View {
-        let items = liveAssets
-        let coverThumb = SleeveArtworkStore.shared.cachedArt(for: sleeve, pixelSize: 384)?.image
+    private func trackList(items: [SampleAsset], selectedAsset: SampleAsset?) -> some View {
+        let coverThumb = SleeveArtworkStore.shared.cachedArtAnySize(for: sleeve)?.image
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
@@ -112,31 +115,41 @@ struct BackCoverTrackListView: View {
                             thumbnail: coverThumb,
                             audition: audition,
                             onSelectAndAudition: {
+                                closeActiveRenameIfNeeded(except: asset.id)
                                 state.selectedAssetID = asset.id
                                 audition.audition(asset, in: session)
                             },
                             onToggleAudition: {
+                                closeActiveRenameIfNeeded(except: asset.id)
                                 state.selectedAssetID = asset.id
                                 audition.toggle(asset, in: session)
                             },
                             onBeginRename: {
+                                closeActiveRenameIfNeeded(except: asset.id)
                                 state.selectedAssetID = asset.id
                                 renameDraft = asset.name
                                 renamingAssetID = asset.id
                                 renameFocused = true
                             },
                             onCommitRename: { commitRename(for: asset.id) },
-                            onCancelRename: { renamingAssetID = nil },
+                            onCancelRename: { cancelRename() },
                             onToggleFavorite: {
                                 session.library.update(asset.id) { $0.isFavorite.toggle() }
                             },
                             onOpenTagEditor: {
+                                closeActiveRenameIfNeeded(except: nil)
                                 state.selectedAssetID = asset.id
                                 tagEditorAssetID = asset.id
                             },
-                            onAssignToPad: { whole in assignAsset(asset, whole: whole) },
-                            onEditInDeck: { openInDeck(asset) },
-                            onRevealInFinder: { revealInFinder(asset) },
+                            onAssignToPad: { whole in
+                                CrateSampleActions.assign(asset, whole: whole, in: session)
+                            },
+                            onEditInDeck: {
+                                CrateSampleActions.openInDeck(asset, audition: audition, in: session)
+                            },
+                            onRevealInFinder: {
+                                CrateSampleActions.revealInFinder(asset, in: session)
+                            },
                             onDelete: { onRequestDelete([asset]) }
                         )
                         .id(asset.id)
@@ -158,25 +171,26 @@ struct BackCoverTrackListView: View {
 
     // MARK: Bottom Action Bar
 
-    private var actionBar: some View {
+    private func actionBar(selectedAsset: SampleAsset?) -> some View {
         HStack(spacing: 8) {
             if let asset = selectedAsset {
+                let hasSlices = CrateSampleActions.hasMultipleSlices(asset)
                 Button {
-                    assignAsset(asset, whole: false)
+                    CrateSampleActions.assign(asset, whole: false, in: session)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "square.grid.2x2")
                             .font(.system(size: 11, weight: .semibold))
-                        Text(asset.slices.isEmpty ? "铺到打击垫" : "切片铺到打击垫")
+                        Text(hasSlices ? "切片铺到打击垫" : "铺到打击垫")
                     }
                 }
                 .buttonStyle(.skKey(isOn: false, light: SK.amber, padding: 10))
-                .help(asset.slices.isEmpty
-                      ? "将选中的采样放入当前打击垫"
-                      : "从当前打击垫起顺次放入全部分片")
+                .help(hasSlices
+                      ? "从当前打击垫起顺次放入全部分片"
+                      : "将选中的采样放入当前打击垫")
 
                 Button {
-                    openInDeck(asset)
+                    CrateSampleActions.openInDeck(asset, audition: audition, in: session)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: "waveform")
@@ -200,7 +214,7 @@ struct BackCoverTrackListView: View {
                 }
 
                 SKIconKey(systemName: "folder", help: "在访达中显示") {
-                    revealInFinder(asset)
+                    CrateSampleActions.revealInFinder(asset, in: session)
                 }
 
                 SKIconKey(systemName: "trash", help: "移到废纸篓", light: SK.accent) {
@@ -214,40 +228,24 @@ struct BackCoverTrackListView: View {
         .padding(.vertical, 9)
     }
 
-    // MARK: Actions
+    // MARK: Rename Helpers
+
+    private func closeActiveRenameIfNeeded(except targetID: UUID?) {
+        guard let active = renamingAssetID, active != targetID else { return }
+        commitRename(for: active)
+    }
+
+    private func cancelRename() {
+        renamingAssetID = nil
+        renameFocused = false
+    }
 
     private func commitRename(for id: UUID) {
         let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         renamingAssetID = nil
+        renameFocused = false
         guard !trimmed.isEmpty else { return }
         session.library.update(id) { $0.name = trimmed }
-    }
-
-    private func assignAsset(_ asset: SampleAsset, whole: Bool) {
-        if !whole && !asset.slices.isEmpty {
-            let placed = session.assignSlices(of: asset, startingAt: session.selectedPad)
-            session.post(.success, String(localized: "已将 \(placed) 个切片铺到打击垫"))
-        } else {
-            session.assign(asset, to: session.selectedPad)
-            let bank = SamplerConstants.bankNames[session.selectedPad / SamplerConstants.padsPerBank]
-            let padNum = session.selectedPad % SamplerConstants.padsPerBank + 1
-            session.post(.success, String(localized: "已放入打击垫 \(bank)\(padNum)"))
-        }
-    }
-
-    private func openInDeck(_ asset: SampleAsset) {
-        audition.stopAndRestore(in: session)
-        session.openInDeck(asset)
-        session.page = .workbench
-    }
-
-    private func revealInFinder(_ asset: SampleAsset) {
-        let url = session.library.audioURL(for: asset.id)
-        if FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } else {
-            session.post(.info, String(localized: "预览采样仅存在于内存中，无本地文件"))
-        }
     }
 }
 
@@ -279,6 +277,7 @@ private struct BackCoverTrackRow: View {
     @State private var isHovered = false
 
     var body: some View {
+        let hasSlices = CrateSampleActions.hasMultipleSlices(asset)
         HStack(spacing: 8) {
             // Side + track number (A1, A2 ... B1) with active play indicator.
             ZStack {
@@ -407,7 +406,7 @@ private struct BackCoverTrackRow: View {
         .contextMenu {
             Button(isPlaying ? "停止试听" : "试听") { onToggleAudition() }
             Divider()
-            if !asset.slices.isEmpty {
+            if hasSlices {
                 Button("切片铺到打击垫") { onAssignToPad(false) }
                 Button("整段放入当前打击垫") { onAssignToPad(true) }
             } else {
@@ -504,25 +503,31 @@ struct SampleTagEditorPopover: View {
 
     private var asset: SampleAsset? { session.library.asset(assetID) }
 
+    private var uniqueAssetTags: [String] {
+        CrateFormatters.uniqueTags(asset?.tags ?? [])
+    }
+
     private var suggestions: [TagCount] {
-        let existing = Set(asset?.tags ?? [])
-        let q = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let existingKeys = Set(uniqueAssetTags.map(CrateFormatters.tagKey))
+        let q = CrateFormatters.tagKey(input)
         return session.library.tags.filter { item in
-            guard !existing.contains(item.name) else { return false }
+            let key = CrateFormatters.tagKey(item.name)
+            guard !key.isEmpty, !existingKeys.contains(key) else { return false }
             if q.isEmpty { return true }
-            return item.name.lowercased().contains(q)
+            return key.contains(q)
         }
     }
 
     var body: some View {
+        let currentTags = uniqueAssetTags
         VStack(alignment: .leading, spacing: 10) {
             Text("编辑标签")
                 .font(SK.moduleTitle)
                 .foregroundStyle(SK.inkSecondary)
 
-            if let tags = asset?.tags, !tags.isEmpty {
+            if !currentTags.isEmpty {
                 FlowTagsLayout(spacing: 6) {
-                    ForEach(tags, id: \.self) { tag in
+                    ForEach(currentTags, id: \.self) { tag in
                         HStack(spacing: 4) {
                             Text("#\(tag)")
                                 .font(SK.label)
@@ -559,22 +564,24 @@ struct SampleTagEditorPopover: View {
                     .foregroundStyle(SK.ink)
                     .focused($isFocused)
                     .onSubmit { addTag(input) }
+                    .onExitCommand { isFocused = false }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .skWell(radius: 6)
                 Button("添加") { addTag(input) }
                     .buttonStyle(.skKey(padding: 8))
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(CrateFormatters.tagKey(input).isEmpty)
             }
 
-            if !suggestions.isEmpty {
+            let matched = suggestions
+            if !matched.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("已有标签")
                         .font(SK.caption)
                         .foregroundStyle(SK.inkTertiary)
                     ScrollView {
                         VStack(spacing: 2) {
-                            ForEach(suggestions.prefix(12)) { item in
+                            ForEach(matched.prefix(12)) { item in
                                 Button {
                                     addTag(item.name)
                                 } label: {
@@ -609,9 +616,10 @@ struct SampleTagEditorPopover: View {
 
     private func addTag(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        let newKey = CrateFormatters.tagKey(trimmed)
+        guard !newKey.isEmpty else { return }
         session.library.update(assetID) { asset in
-            if !asset.tags.contains(trimmed) {
+            if !asset.tags.contains(where: { CrateFormatters.tagKey($0) == newKey }) {
                 asset.tags.append(trimmed)
             }
         }
@@ -619,8 +627,9 @@ struct SampleTagEditorPopover: View {
     }
 
     private func removeTag(_ tag: String) {
+        let targetKey = CrateFormatters.tagKey(tag)
         session.library.update(assetID) { asset in
-            asset.tags.removeAll { $0 == tag }
+            asset.tags.removeAll { CrateFormatters.tagKey($0) == targetKey }
         }
     }
 }

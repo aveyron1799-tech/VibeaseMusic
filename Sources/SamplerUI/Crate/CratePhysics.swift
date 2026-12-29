@@ -25,8 +25,15 @@ final class CratePhysicsEngine {
     /// Visible sleeve neighborhood maintained in `sleeves`.
     static let behindVisible = 14
     static let frontVisible = 5
+    private static let maxVelocity: Double = 45.0
+    private static let softWallOvershoot: Double = 0.8
 
-    var roundedIndex: Int { Int(position.rounded()) }
+    var roundedIndex: Int { lastRoundedIndex }
+
+    func clampedIndex(count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return min(max(Int(position.rounded()), 0), count - 1)
+    }
 
     struct StepOutcome {
         var isAtRest: Bool
@@ -61,13 +68,13 @@ final class CratePhysicsEngine {
         // Give a small initial kick toward the target so the flip feels immediate.
         let delta = Double(clamped) - position
         if abs(delta) > 0.01 {
-            velocity = velocity * 0.35 + min(max(delta * 5.2, -26), 26)
+            velocity = min(max(velocity * 0.35 + min(max(delta * 5.2, -26), 26), -Self.maxVelocity), Self.maxVelocity)
         }
     }
 
     func stepBy(delta: Double, count: Int) {
         guard count > 0 else { return }
-        let base = targetIndex ?? Int(position.rounded())
+        let base = targetIndex ?? clampedIndex(count: count)
         let stepCount: Int
         if abs(delta) < 1 {
             // Fine encoder delta: accumulate continuously and snap to nearest on release.
@@ -101,9 +108,10 @@ final class CratePhysicsEngine {
         }
         let actualDelta = next - position
         position = next
+        lastRoundedIndex = clampedIndex(count: count)
         let instantVel = actualDelta / max(dtEstimate, 0.004)
-        velocity = velocity * 0.45 + instantVel * 0.55
-        injectNeighborImpulse(delta: actualDelta)
+        velocity = min(max(velocity * 0.45 + instantVel * 0.55, -Self.maxVelocity), Self.maxVelocity)
+        injectNeighborImpulse(delta: actualDelta, count: count)
     }
 
     /// Discrete scroll wheel detent impulse.
@@ -113,8 +121,8 @@ final class CratePhysicsEngine {
         let base = targetIndex.map(Double.init) ?? position
         let desired = min(max((base + deltaSleeves).rounded(), 0), Double(count - 1))
         targetIndex = Int(desired)
-        velocity += deltaSleeves * 7.5
-        injectNeighborImpulse(delta: deltaSleeves * 0.35)
+        velocity = min(max(velocity + deltaSleeves * 7.5, -Self.maxVelocity), Self.maxVelocity)
+        injectNeighborImpulse(delta: deltaSleeves * 0.35, count: count)
     }
 
     func endInteraction(count: Int) {
@@ -137,6 +145,12 @@ final class CratePhysicsEngine {
     /// Advances the crate physics by `dt` seconds.
     func step(dt rawDT: Double, count: Int) -> StepOutcome {
         guard count > 0 else {
+            position = 0
+            velocity = 0
+            targetIndex = nil
+            isInteracting = false
+            lastRoundedIndex = 0
+            sleeves.removeAll(keepingCapacity: true)
             return StepOutcome(isAtRest: true, crossedSleeveBoundary: false, roundedIndex: 0)
         }
         let dt = min(max(rawDT, 1.0 / 240.0), 1.0 / 24.0)
@@ -151,58 +165,69 @@ final class CratePhysicsEngine {
                 let stiffness: Double = abs(dist) > 2.5 ? 58.0 : 125.0
                 let damping: Double = abs(dist) > 2.5 ? 13.5 : 19.5
                 let accel = stiffness * dist - damping * velocity
-                velocity += accel * dt
+                velocity = min(max(velocity + accel * dt, -Self.maxVelocity), Self.maxVelocity)
                 position += velocity * dt
             } else {
                 // Free coasting with viscous drag until slow enough to choose a landing sleeve.
                 let drag = exp(-4.8 * dt)
-                velocity *= drag
+                velocity = min(max(velocity * drag, -Self.maxVelocity), Self.maxVelocity)
                 position += velocity * dt
                 if position < 0 || position > maxIdx || abs(velocity) < 3.2 {
                     endInteraction(count: count)
                 }
             }
+            let minPos = -Self.softWallOvershoot
+            let maxPos = maxIdx + Self.softWallOvershoot
+            if position < minPos {
+                position = minPos
+                if velocity < 0 { velocity = 0 }
+            } else if position > maxPos {
+                position = maxPos
+                if velocity > 0 { velocity = 0 }
+            }
         } else {
             // While finger/mouse is held, bleed velocity when still so stopping mid-gesture feels dead-accurate.
-            velocity *= exp(-10.0 * dt)
+            velocity = min(max(velocity * exp(-10.0 * dt), -Self.maxVelocity), Self.maxVelocity)
         }
 
         let moved = position - previousPosition
         if abs(moved) > 0.0001 {
-            injectNeighborImpulse(delta: moved)
+            injectNeighborImpulse(delta: moved, count: count)
         }
 
         // Update only visible neighborhood sleeve springs (O(20) constant time even for 300+ sleeves).
-        let center = Int(position.rounded())
+        let center = min(max(Int(position.rounded()), 0), count - 1)
         let minVisible = max(0, center - Self.frontVisible - 2)
         let maxVisible = min(count - 1, center + Self.behindVisible + 2)
         sleeves = sleeves.filter { $0.key >= minVisible && $0.key <= maxVisible }
 
         var anySleeveMoving = false
-        for idx in minVisible...maxVisible {
-            guard var dyn = sleeves[idx] else { continue }
-            // Neighbor coupling: slight physical lag proportional to distance from focal sleeve.
-            let offset = Double(idx) - position
-            let localStiff = offset < 0 ? 150.0 : 185.0
-            let localDamp = offset < 0 ? 16.5 : 21.0
+        if minVisible <= maxVisible {
+            for idx in minVisible...maxVisible {
+                guard var dyn = sleeves[idx] else { continue }
+                // Neighbor coupling: slight physical lag proportional to distance from focal sleeve.
+                let offset = Double(idx) - position
+                let localStiff = offset < 0 ? 150.0 : 185.0
+                let localDamp = offset < 0 ? 16.5 : 21.0
 
-            let lagAcc = -localStiff * dyn.positionLag - localDamp * dyn.lagVelocity
-            dyn.lagVelocity += lagAcc * dt
-            dyn.positionLag += dyn.lagVelocity * dt
+                let lagAcc = -localStiff * dyn.positionLag - localDamp * dyn.lagVelocity
+                dyn.lagVelocity += lagAcc * dt
+                dyn.positionLag += dyn.lagVelocity * dt
 
-            // Extra rotational follow-through as a sleeve falls forward past vertical.
-            let tiltStiff = 130.0
-            let tiltDamp = 15.0
-            let tiltAcc = -tiltStiff * dyn.tiltImpulse - tiltDamp * dyn.tiltVelocity
-            dyn.tiltVelocity += tiltAcc * dt
-            dyn.tiltImpulse += dyn.tiltVelocity * dt
+                // Extra rotational follow-through as a sleeve falls forward past vertical.
+                let tiltStiff = 130.0
+                let tiltDamp = 15.0
+                let tiltAcc = -tiltStiff * dyn.tiltImpulse - tiltDamp * dyn.tiltVelocity
+                dyn.tiltVelocity += tiltAcc * dt
+                dyn.tiltImpulse += dyn.tiltVelocity * dt
 
-            if abs(dyn.positionLag) < 0.0005 && abs(dyn.lagVelocity) < 0.002
-                && abs(dyn.tiltImpulse) < 0.0005 && abs(dyn.tiltVelocity) < 0.002 {
-                sleeves.removeValue(forKey: idx)
-            } else {
-                sleeves[idx] = dyn
-                anySleeveMoving = true
+                if abs(dyn.positionLag) < 0.0005 && abs(dyn.lagVelocity) < 0.002
+                    && abs(dyn.tiltImpulse) < 0.0005 && abs(dyn.tiltVelocity) < 0.002 {
+                    sleeves.removeValue(forKey: idx)
+                } else {
+                    sleeves[idx] = dyn
+                    anySleeveMoving = true
+                }
             }
         }
 
@@ -232,12 +257,13 @@ final class CratePhysicsEngine {
         return StepOutcome(isAtRest: atRest, crossedSleeveBoundary: crossed, roundedIndex: newRounded)
     }
 
-    private func injectNeighborImpulse(delta: Double) {
-        let center = Int(position.rounded())
+    private func injectNeighborImpulse(delta: Double, count: Int) {
+        guard count > 0 else { return }
+        let center = min(max(Int(position.rounded()), 0), count - 1)
         let clampedDelta = min(max(delta, -0.65), 0.65)
         for offset in -3...5 {
             let idx = center + offset
-            guard idx >= 0 else { continue }
+            guard idx >= 0 && idx < count else { continue }
             var dyn = sleeves[idx] ?? SleeveDynamicOffset()
             // Trailing sleeves lag slightly behind the focal sleeve; flipped sleeves kick forward past vertical.
             let falloff = exp(-abs(Double(offset)) * 0.55)

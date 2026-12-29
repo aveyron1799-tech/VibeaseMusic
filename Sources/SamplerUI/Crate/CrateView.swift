@@ -9,21 +9,21 @@ struct CrateView: View {
     let session: SamplerSession
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var state = CrateState()
+    @State private var state: CrateState
     @State private var audition = CrateAuditionController()
-    @State private var keyMonitor: Any?
-    @State private var mpkKnobAccumulator: Double = 0
 
-    private var snapshot: CrateSnapshot {
-        CrateSnapshot(sections: session.library.crate)
+    init(session: SamplerSession) {
+        self.session = session
+        let initialSnapshot = CrateSnapshot(sections: session.library.crate)
+        _state = State(initialValue: CrateState(initialSnapshot: initialSnapshot))
     }
 
-    private var totalSampleCount: Int {
-        snapshot.sleeves.reduce(0) { $0 + $1.assets.count }
+    private var snapshot: CrateSnapshot {
+        state.snapshot
     }
 
     private var focusedSleeve: RecordSleeve? {
-        if let id = state.focusedSleeveID, let found = snapshot.sleeves.first(where: { $0.id == id }) {
+        if let id = state.focusedSleeveID, let found = snapshot.sleeve(id: id) {
             return found
         }
         return snapshot.sleeves.first
@@ -31,11 +31,15 @@ struct CrateView: View {
 
     private var pulledSleeve: RecordSleeve? {
         guard let id = state.pulledSleeveID else { return nil }
-        return snapshot.sleeves.first(where: { $0.id == id })
+        return snapshot.sleeve(id: id)
     }
 
-    private var selectedAssetForPulled: SampleAsset? {
-        guard let sleeve = pulledSleeve else { return nil }
+    private var selectedPadAssetID: UUID? {
+        guard session.project.pads.indices.contains(session.selectedPad) else { return nil }
+        return session.project.pads[session.selectedPad].assetID
+    }
+
+    private func selectedAsset(in sleeve: RecordSleeve) -> SampleAsset? {
         let live = sleeve.assets.map { session.library.asset($0.id) ?? $0 }
         if let id = state.selectedAssetID, let match = live.first(where: { $0.id == id }) {
             return match
@@ -44,16 +48,17 @@ struct CrateView: View {
     }
 
     var body: some View {
+        let currentSnapshot = snapshot
         VStack(spacing: SK.gap) {
             CrateFilterBar(
                 session: session,
                 state: state,
-                sleeveCount: snapshot.sleeves.count,
-                sampleCount: totalSampleCount,
+                sleeveCount: currentSnapshot.sleeves.count,
+                sampleCount: currentSnapshot.totalSampleCount,
                 onRestoreLastDeletion: restoreLastDeletion
             )
 
-            stageContainer
+            stageContainer(snapshot: currentSnapshot)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .skWell()
                 .overlay { importDropLandingOverlay }
@@ -65,6 +70,11 @@ struct CrateView: View {
         .padding(SK.inset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .skModule()
+        .background {
+            CrateWindowAccessor { window in
+                handleHostWindowChanged(window)
+            }
+        }
         .onAppear(perform: activateCrate)
         .onDisappear(perform: deactivateCrate)
         .onChange(of: session.page) { _, newPage in
@@ -74,11 +84,19 @@ struct CrateView: View {
                 deactivateCrate()
             }
         }
+        .onChange(of: session.library.crate) { _, nextSections in
+            let next = CrateSnapshot(sections: nextSections)
+            state.snapshot = next
+            reconcileSelection(with: next)
+        }
         .onChange(of: session.selectedPad) { _, _ in
             syncCompatibleKeyWithSelectedPad()
         }
-        .onChange(of: snapshot) { _, next in
-            reconcileSelection(with: next)
+        .onChange(of: selectedPadAssetID) { _, _ in
+            syncCompatibleKeyWithSelectedPad()
+        }
+        .onChange(of: session.isDeckPlaying) { _, _ in
+            audition.handleNaturalStopIfNeeded(in: session)
         }
         .alert(
             "确认将采样移到废纸篓？",
@@ -106,8 +124,11 @@ struct CrateView: View {
     // MARK: Main Stage
 
     @ViewBuilder
-    private var stageContainer: some View {
-        if session.library.assets.isEmpty {
+    private func stageContainer(snapshot: CrateSnapshot) -> some View {
+        if !session.library.isLoaded {
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if session.library.assets.isEmpty {
             CrateEmptyView(isFiltered: false) {
                 session.page = .workbench
             }
@@ -128,13 +149,14 @@ struct CrateView: View {
                 onRequestDelete: requestDelete
             )
         } else {
-            crateStage
+            crateStage(snapshot: snapshot)
         }
     }
 
-    private var crateStage: some View {
+    private func crateStage(snapshot: CrateSnapshot) -> some View {
         GeometryReader { proxy in
-            let isPulled = (pulledSleeve != nil)
+            let currentPulled = state.pulledSleeveID.flatMap { snapshot.sleeve(id: $0) }
+            let isPulled = (currentPulled != nil)
             let totalW = proxy.size.width
             let binWidth = isPulled ? floor(min(max(totalW * 0.255, 240), 348)) : totalW
 
@@ -143,13 +165,14 @@ struct CrateView: View {
                 ZStack(alignment: .bottom) {
                     CrateBinRepresentable(
                         session: session,
+                        state: state,
                         snapshot: snapshot,
                         pulledSleeveID: state.pulledSleeveID,
                         scrollRequestToken: state.scrollRequestToken,
                         scrollRequestIndex: state.scrollRequestIndex,
                         scrollRequestAnimated: state.scrollRequestAnimated,
                         stepRequestToken: state.stepRequestToken,
-                        stepRequestDelta: state.stepRequestDelta,
+                        stepCumulativeDelta: state.stepCumulativeDelta,
                         reduceMotion: reduceMotion,
                         onFocusChanged: { id in
                             state.focusedSleeveID = id
@@ -159,28 +182,26 @@ struct CrateView: View {
                         },
                         onReturnPulled: {
                             returnPulledRecord()
-                        },
-                        onArrowVertical: { delta in
-                            moveTrackSelection(by: delta)
                         }
                     )
 
-                    crateFooterHUD(compact: isPulled)
+                    crateFooterHUD(snapshot: snapshot, compact: isPulled)
                 }
                 .frame(width: binWidth, height: proxy.size.height)
 
                 // Pulled record showcase + back-cover track list beside the browsable crate.
-                if let sleeve = pulledSleeve {
+                if let sleeve = currentPulled {
                     Rectangle().fill(SK.hairline).frame(width: 1)
 
                     let remainingW = max(totalW - binWidth - 1, 0)
                     let showcaseW = floor(min(max(remainingW * 0.44, 300), 446))
+                    let pulledSelected = selectedAsset(in: sleeve)
 
                     HStack(spacing: 12) {
                         PulledRecordStageRepresentable(
                             session: session,
                             sleeve: sleeve,
-                            selectedAsset: selectedAssetForPulled,
+                            selectedAsset: pulledSelected,
                             audition: audition,
                             isAuditioningThisSleeve: state.isAuditionPlaying
                                 && sleeve.assets.contains { $0.id == state.auditioningAssetID },
@@ -215,8 +236,8 @@ struct CrateView: View {
 
     // MARK: Crate Footer HUD
 
-    private func crateFooterHUD(compact: Bool) -> some View {
-        let current = focusedSleeve
+    private func crateFooterHUD(snapshot: CrateSnapshot, compact: Bool) -> some View {
+        let current = state.focusedSleeveID.flatMap { snapshot.sleeve(id: $0) } ?? snapshot.sleeves.first
         let index = current.flatMap { snapshot.index(of: $0.id) } ?? 0
         return HStack(spacing: 10) {
             if let current {
@@ -307,29 +328,54 @@ struct CrateView: View {
             .clipShape(RoundedRectangle(cornerRadius: SK.wellRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: SK.wellRadius, style: .continuous)
-                    .strokeBorder(SK.amber, lineWidth: 1.5)
+                    .strokeBorder(SK.amber, lineWidth: 2)
             }
             .allowsHitTesting(false)
         }
     }
 
-    // MARK: Lifecycle, MPK mini 3 & Keyboard
+    // MARK: Lifecycle, Host Window, MPK mini 3 & Keyboard
+
+    private func handleHostWindowChanged(_ window: NSWindow?) {
+        if let existingObserver = state.windowCloseObserver {
+            NotificationCenter.default.removeObserver(existingObserver)
+            state.windowCloseObserver = nil
+        }
+        state.hostWindow = window
+        guard let window else { return }
+        state.windowCloseObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                deactivateCrate()
+            }
+        }
+    }
 
     private func activateCrate() {
         guard session.page == .crate else { return }
-        reconcileSelection(with: snapshot)
+        let latest = CrateSnapshot(sections: session.library.crate)
+        if state.snapshot != latest {
+            state.snapshot = latest
+        }
+        reconcileSelection(with: state.snapshot)
 
         audition.onStateChange = { assetID, playing in
             state.auditioningAssetID = assetID
             state.isAuditionPlaying = playing
         }
 
-        session.crateControl = { event in
+        if let existing = state.crateControlToken {
+            session.unregisterCrateControl(existing)
+        }
+        state.crateControlToken = session.registerCrateControl { event in
             handleMPKEvent(event)
         }
 
-        if keyMonitor == nil {
-            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        if state.keyMonitor == nil {
+            state.keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 handleKeyEvent(event) ? nil : event
             }
         }
@@ -337,24 +383,36 @@ struct CrateView: View {
 
     private func deactivateCrate() {
         audition.stopAndRestore(in: session)
-        session.crateControl = nil
-        mpkKnobAccumulator = 0
-        if let keyMonitor {
+        if let token = state.crateControlToken {
+            session.unregisterCrateControl(token)
+            state.crateControlToken = nil
+        }
+        state.mpkKnobAccumulator = 0
+        if let keyMonitor = state.keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
+            state.keyMonitor = nil
         }
     }
 
     private func handleMPKEvent(_ event: MIDIControlEvent) -> Bool {
         switch event {
-        case .knob(let index, _, let delta) where index == 0:
-            // Knob 1 flips through the crate smoothly; accumulate small encoder steps.
-            mpkKnobAccumulator += delta * 28.0
-            let steps = mpkKnobAccumulator >= 0 ? floor(mpkKnobAccumulator) : ceil(mpkKnobAccumulator)
-            if steps != 0 {
-                mpkKnobAccumulator -= steps
-                state.requestStep(delta: steps)
+        case .knob(let index, _, let delta):
+            if index == 0 {
+                // Knob 1 flips through the crate or moves list selection; accumulate small encoder steps.
+                state.mpkKnobAccumulator += delta * 28.0
+                let steps = state.mpkKnobAccumulator >= 0
+                    ? floor(state.mpkKnobAccumulator)
+                    : ceil(state.mpkKnobAccumulator)
+                if steps != 0 {
+                    state.mpkKnobAccumulator -= steps
+                    if state.viewMode == .list {
+                        moveTrackSelection(by: Int(steps))
+                    } else {
+                        state.requestStep(delta: steps)
+                    }
+                }
             }
+            // Swallow knobs 2-8 on the crate page so turning them never mutates workbench parameters.
             return true
         case .padDown(let index, _):
             // Pads 1-16 audition samples of the current (or pulled) sleeve.
@@ -375,8 +433,13 @@ struct CrateView: View {
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
         guard session.page == .crate else { return false }
+        // Strictly scope shortcuts to this sampler window when it is key and has no sheet/popover focus.
+        guard let hostWindow = state.hostWindow,
+              event.window === hostWindow,
+              hostWindow.isKeyWindow,
+              hostWindow.attachedSheet == nil else { return false }
         // Never steal typing from search field or inline rename inputs.
-        if NSApp.keyWindow?.firstResponder is NSText { return false }
+        if hostWindow.firstResponder is NSText { return false }
         // Space ALWAYS stays with the transport.
         if event.keyCode == 49 { return false }
         guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
@@ -405,7 +468,7 @@ struct CrateView: View {
             }
             return true
         case 36, 76: // Return / Enter -> pull focused sleeve (or return if already pulled)
-            guard state.viewMode == .crate, let current = focusedSleeve else { return false }
+            guard !event.isARepeat, state.viewMode == .crate, let current = focusedSleeve else { return false }
             if state.pulledSleeveID == current.id {
                 returnPulledRecord()
             } else {
@@ -416,15 +479,46 @@ struct CrateView: View {
             guard state.pulledSleeveID != nil else { return false }
             returnPulledRecord()
             return true
+        case 51, 117: // Delete / Forward Delete -> move selected sample to Trash
+            guard !event.isARepeat, let selected = selectedSampleForDeletion() else { return false }
+            requestDelete([selected])
+            return true
         default:
             return false
         }
     }
 
+    private func selectedSampleForDeletion() -> SampleAsset? {
+        if state.viewMode == .list {
+            let rows = CrateListSorting.sortedRows(
+                from: snapshot,
+                library: session.library,
+                column: state.listSortColumn,
+                ascending: state.listSortAscending
+            )
+            if let id = state.selectedAssetID, let match = rows.first(where: { $0.id == id }) {
+                return match.asset
+            }
+            return rows.first?.asset
+        }
+        if let sleeve = pulledSleeve {
+            return selectedAsset(in: sleeve)
+        }
+        if let id = state.selectedAssetID,
+           let sleeve = focusedSleeve,
+           sleeve.assets.contains(where: { $0.id == id }) {
+            return session.library.asset(id) ?? sleeve.assets.first(where: { $0.id == id })
+        }
+        return nil
+    }
+
     // MARK: Actions
 
     private func pullSleeve(_ id: String) {
-        guard let sleeve = snapshot.sleeves.first(where: { $0.id == id }) else { return }
+        guard let sleeve = snapshot.sleeve(id: id) else { return }
+        if state.pulledSleeveID != id {
+            audition.stopAndRestore(in: session)
+        }
         state.focusedSleeveID = id
         state.pulledSleeveID = id
         if let first = sleeve.assets.first {
@@ -442,14 +536,24 @@ struct CrateView: View {
     }
 
     private func moveTrackSelection(by delta: Int) {
-        let items: [SampleAsset]
         if state.viewMode == .list {
-            items = snapshot.sleeves.flatMap(\.assets).map { session.library.asset($0.id) ?? $0 }
-        } else if let sleeve = pulledSleeve {
-            items = sleeve.assets.map { session.library.asset($0.id) ?? $0 }
-        } else {
+            let rows = CrateListSorting.sortedRows(
+                from: snapshot,
+                library: session.library,
+                column: state.listSortColumn,
+                ascending: state.listSortAscending
+            )
+            guard !rows.isEmpty else { return }
+            let currentIdx = rows.firstIndex { $0.id == state.selectedAssetID } ?? 0
+            let nextIdx = min(max(currentIdx + delta, 0), rows.count - 1)
+            let target = rows[nextIdx]
+            state.selectedAssetID = target.id
+            state.focusedSleeveID = target.sleeve.id
+            audition.audition(target.asset, in: session)
             return
         }
+        guard let sleeve = pulledSleeve else { return }
+        let items = sleeve.assets.map { session.library.asset($0.id) ?? $0 }
         guard !items.isEmpty else { return }
         let currentIdx = items.firstIndex { $0.id == state.selectedAssetID } ?? 0
         let nextIdx = min(max(currentIdx + delta, 0), items.count - 1)
@@ -459,12 +563,12 @@ struct CrateView: View {
     }
 
     private func reconcileSelection(with next: CrateSnapshot) {
-        if let focused = state.focusedSleeveID, !next.sleeves.contains(where: { $0.id == focused }) {
+        if let focused = state.focusedSleeveID, next.sleeve(id: focused) == nil {
             state.focusedSleeveID = next.sleeves.first?.id
         } else if state.focusedSleeveID == nil {
             state.focusedSleeveID = next.sleeves.first?.id
         }
-        if let pulled = state.pulledSleeveID, !next.sleeves.contains(where: { $0.id == pulled }) {
+        if let pulled = state.pulledSleeveID, next.sleeve(id: pulled) == nil {
             audition.stopAndRestore(in: session)
             state.pulledSleeveID = nil
         }
@@ -472,7 +576,7 @@ struct CrateView: View {
 
     private func syncCompatibleKeyWithSelectedPad() {
         guard state.matchSelectedPadKey else { return }
-        if let id = session.project.pads[session.selectedPad].assetID,
+        if let id = selectedPadAssetID,
            let key = session.library.asset(id)?.key {
             session.library.query.compatibleKey = key
         }
@@ -490,7 +594,20 @@ struct CrateView: View {
 
     private func requestDelete(_ assets: [SampleAsset]) {
         let ids = Set(assets.map(\.id))
-        let usedBy = session.store.projects(using: ids)
+        var usedBy = session.store.projects(using: ids)
+        let usedInCurrentProject = session.project.pads.contains { pad in
+            guard let id = pad.assetID else { return false }
+            return ids.contains(id)
+        }
+        if usedInCurrentProject && !usedBy.contains(where: { $0.id == session.project.id }) {
+            let currentSummary = ProjectSummary(
+                id: session.project.id,
+                name: session.project.name,
+                updatedAt: session.project.updatedAt,
+                bpm: session.project.bpm
+            )
+            usedBy.insert(currentSummary, at: 0)
+        }
         if !usedBy.isEmpty {
             state.pendingDeleteAssets = assets
             state.pendingDeleteProjects = usedBy
@@ -523,5 +640,40 @@ struct CrateView: View {
                 session.post(.failure, error.localizedDescription)
             }
         }
+    }
+}
+
+/// Zero-footprint probe view reporting the hosting `NSWindow` so keyboard monitoring and
+/// close cleanup stay strictly scoped to this sampler window.
+private struct CrateWindowAccessor: NSViewRepresentable {
+    let onWindowChanged: (NSWindow?) -> Void
+
+    final class ProbeView: NSView {
+        var onWindowChanged: ((NSWindow?) -> Void)?
+        private weak var lastWindow: NSWindow?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let current = window
+            guard current !== lastWindow else { return }
+            lastWindow = current
+            onWindowChanged?(current)
+        }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.onWindowChanged = onWindowChanged
+        return view
+    }
+
+    func updateNSView(_ view: ProbeView, context: Context) {
+        view.onWindowChanged = onWindowChanged
+    }
+
+    static func dismantleNSView(_ view: ProbeView, coordinator: ()) {
+        view.onWindowChanged = nil
     }
 }
