@@ -28,13 +28,14 @@ public enum SamplerWindow {
         return window
     }
 
-    /// Prefers the screen in use, but skips one the device cannot fit on.
+    /// Prefers the screen in use, but moves to a larger one when the device would be cramped.
     @MainActor
     private static func place(_ window: NSWindow, size: CGSize) {
         let candidates = [NSApp.keyWindow?.screen, NSScreen.main].compactMap { $0 } + NSScreen.screens
-        let screen = candidates.first {
-            $0.visibleFrame.width >= SK.minWindow.width && $0.visibleFrame.height >= SK.minWindow.height
-        } ?? candidates.first
+        func first(fitting needed: CGSize) -> NSScreen? {
+            candidates.first { $0.visibleFrame.width >= needed.width && $0.visibleFrame.height >= needed.height }
+        }
+        let screen = first(fitting: size) ?? first(fitting: SK.minWindow) ?? candidates.first
         guard let area = screen?.visibleFrame else { return window.setContentSize(size) }
         let frame = NSRect(x: 0, y: 0, width: min(size.width, area.width), height: min(size.height, area.height))
         window.setFrame(frame.offsetBy(dx: area.midX - frame.width / 2, dy: area.midY - frame.height / 2), display: false)

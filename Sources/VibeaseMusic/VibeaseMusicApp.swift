@@ -80,6 +80,9 @@ struct VibeaseMusicApp: App {
                 Button("全屏沉浸播放") { ImmersiveStageController.shared.toggle() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
                     .disabled(!player.hasCurrentTrack)
+
+                Button("采样台") { SamplerWindowController.shared.show() }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
             }
         }
 
@@ -124,6 +127,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             }
 
+            // While the sampler is in front the keyboard plays the sampler, Space included.
+            if MainActor.assumeIsolated({ SamplerWindowController.shared.isKey }) {
+                let used = !editingText && MainActor.assumeIsolated { SamplerWindowController.shared.handle(event) }
+                return used ? nil : event
+            }
+
             if event.keyCode == 49 {
                 if event.type == .keyUp {
                     self?.spaceIsDown = false
@@ -157,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        SamplerWindowController.shared.flush()
         PlayerService.shared.flushPendingStateWrites()
         NeteaseClient.shared.flushPendingCookieWrites()
     }

@@ -72,6 +72,7 @@ struct BankKeys: View {
                     selection: Binding(get: { session.bank }, set: { session.selectBank($0) })) {
             SamplerConstants.bankNames[$0]
         }
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("打击垫库")
     }
 }

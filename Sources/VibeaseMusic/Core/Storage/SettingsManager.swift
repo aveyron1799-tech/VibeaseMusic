@@ -135,7 +135,9 @@ final class SettingsManager {
         // Clear any stale per-window appearance overrides (e.g. from SwiftUI scenes)
         // while leaving optical panels like the menu bar panel untouched.
         let menuBarPanel = MenuBarPanelController.shared.activePanelWindow
-        for window in app.windows where window !== menuBarPanel {
+        // The sampler is a dark device in either appearance.
+        let sampler = SamplerWindowController.shared.window
+        for window in app.windows where window !== menuBarPanel && window !== sampler {
             if window.appearance != nil {
                 window.appearance = nil
             }
