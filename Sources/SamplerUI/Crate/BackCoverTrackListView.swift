@@ -442,56 +442,47 @@ struct MiniSampleWaveformView: View {
     let isSelected: Bool
 
     var body: some View {
-        if isPlaying {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
-                drawCanvas(progress: audition.pollProgress(in: session))
-            }
-        } else {
-            drawCanvas(progress: nil)
-        }
-    }
+        ZStack {
+            Canvas(rendersAsynchronously: false) { context, size in
+                let bg = RoundedRectangle(cornerRadius: 3, style: .continuous)
+                context.fill(bg.path(in: CGRect(origin: .zero, size: size)), with: .color(SK.screen))
 
-    private func drawCanvas(progress: Double?) -> some View {
-        Canvas { context, size in
-            let bg = RoundedRectangle(cornerRadius: 3, style: .continuous)
-            context.fill(bg.path(in: CGRect(origin: .zero, size: size)), with: .color(SK.screen))
+                let bins = asset.overview
+                if !bins.isEmpty {
+                    let count = min(bins.count, max(Int(size.width / 2), 16))
+                    let step = size.width / CGFloat(count)
+                    let midY = size.height * 0.5
+                    let maxHalfH = size.height * 0.44
+                    let baseColor = isSelected ? SK.ivory.opacity(0.88) : SK.inkSecondary.opacity(0.75)
 
-            let bins = asset.overview
-            if !bins.isEmpty {
-                let count = min(bins.count, max(Int(size.width / 2), 16))
-                let step = size.width / CGFloat(count)
-                let midY = size.height * 0.5
-                let maxHalfH = size.height * 0.44
-                let baseColor = isSelected ? SK.ivory.opacity(0.85) : SK.inkSecondary.opacity(0.75)
+                    for i in 0..<count {
+                        let srcIdx = i * bins.count / count
+                        let peak = CGFloat(min(max(bins[srcIdx], 0.06), 1.0))
+                        let h = max((peak * maxHalfH * 2).rounded(), 2)
+                        let x = (CGFloat(i) * step).rounded()
+                        let rect = CGRect(x: x, y: (midY - h * 0.5).rounded(), width: max(step.rounded(.down) - 1, 1), height: h)
+                        context.fill(Path(rect), with: .color(baseColor))
+                    }
+                }
 
-                for i in 0..<count {
-                    let srcIdx = i * bins.count / count
-                    let peak = CGFloat(min(max(bins[srcIdx], 0.06), 1.0))
-                    let h = max(peak * maxHalfH * 2, 2)
-                    let x = floor(CGFloat(i) * step) + 0.5
-                    let rect = CGRect(x: x, y: midY - h * 0.5, width: max(step - 0.8, 1), height: h)
-                    let played = progress.map { Double(i) / Double(count) <= $0 } ?? false
-                    context.fill(Path(rect), with: .color(played ? SK.amber : baseColor))
+                // Draw slice markers as crisp whole-pixel 1 pt amber vertical hairlines.
+                let span = asset.endFrame - asset.startFrame
+                if span > 0 && !asset.slices.isEmpty {
+                    for marker in asset.slices {
+                        let frac = CGFloat(marker.frame - asset.startFrame) / CGFloat(span)
+                        guard frac > 0 && frac < 1 else { continue }
+                        let x = (frac * size.width).rounded()
+                        context.fill(Path(CGRect(x: x, y: 1, width: 1, height: size.height - 2)),
+                                     with: .color(SK.amber.opacity(0.85)))
+                    }
                 }
             }
 
-            // Draw slice markers as crisp 1 pt amber vertical hairlines.
-            let span = asset.endFrame - asset.startFrame
-            if span > 0 && !asset.slices.isEmpty {
-                for marker in asset.slices {
-                    let frac = CGFloat(marker.frame - asset.startFrame) / CGFloat(span)
-                    guard frac > 0 && frac < 1 else { continue }
-                    let x = floor(frac * size.width)
-                    context.fill(Path(CGRect(x: x, y: 1, width: 1, height: size.height - 2)),
-                                 with: .color(SK.amber.opacity(0.85)))
+            // Per-frame playhead runs on SKPlayhead's CADisplayLink CALayer, never touching SwiftUI state.
+            if isPlaying {
+                SKPlayhead(color: NSColor(hex: 0xEC4949)) {
+                    audition.pollProgress(in: session)
                 }
-            }
-
-            // Active audition playhead in SK.accent red.
-            if let progress {
-                let x = floor(CGFloat(progress) * (size.width - 1))
-                context.fill(Path(CGRect(x: x, y: 0, width: 1.5, height: size.height)),
-                             with: .color(SK.accent))
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
