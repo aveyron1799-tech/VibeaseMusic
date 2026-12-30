@@ -43,7 +43,15 @@ struct ClassicLyricsPanel: View {
         .contentShape(shape)
         .environment(\.isInsideOverlayPanel, true)
         .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
-        .shadow(color: .black.opacity(isDark ? 0.34 : 0.09), radius: 18, y: 6)
+        .background {
+            GlassPanelShadow(
+                cornerRadius: radius,
+                isVisible: true,
+                isDark: isDark,
+                radius: 18,
+                yOffset: 6
+            )
+        }
     }
 
     private var header: some View {
@@ -58,16 +66,14 @@ struct ClassicLyricsPanel: View {
                 }
             }
             Spacer()
-            Button {
+            LiquidGlassBareGlyphButton(
+                systemName: "xmark",
+                size: 11,
+                weight: .semibold,
+                hitSize: 24
+            ) {
                 player.activePanel = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .background(.primary.opacity(0.06), in: Circle())
             }
-            .buttonStyle(.classicPressable)
             .help("关闭")
         }
         .padding(.horizontal, 16)
@@ -159,7 +165,15 @@ struct ClassicQueuePanel: View {
         .contentShape(shape)
         .environment(\.isInsideOverlayPanel, true)
         .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
-        .shadow(color: .black.opacity(isDark ? 0.34 : 0.09), radius: 18, y: 6)
+        .background {
+            GlassPanelShadow(
+                cornerRadius: radius,
+                isVisible: true,
+                isDark: isDark,
+                radius: 18,
+                yOffset: 6
+            )
+        }
     }
 
     private func header(count: Int) -> some View {
@@ -170,16 +184,14 @@ struct ClassicQueuePanel: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
             Spacer()
-            Button {
+            LiquidGlassBareGlyphButton(
+                systemName: "xmark",
+                size: 11,
+                weight: .semibold,
+                hitSize: 24
+            ) {
                 player.activePanel = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .background(.primary.opacity(0.06), in: Circle())
             }
-            .buttonStyle(.classicPressable)
             .help("关闭")
         }
         .padding(.horizontal, 16)
@@ -201,9 +213,14 @@ private struct ClassicQueueRow: View {
     var isHistory = false
 
     @Environment(PlayerService.self) private var player
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
 
+    private var isDark: Bool { colorScheme == .dark }
+
     var body: some View {
+        let coverShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+
         Button {
             guard !isCurrent else { return }
             player.jumpTo(track)
@@ -211,11 +228,21 @@ private struct ClassicQueueRow: View {
             HStack(spacing: 10) {
                 CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
                     .frame(width: 36, height: 36)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(coverShape)
+                    .overlay(
+                        coverShape.strokeBorder(
+                            .white.opacity(isDark ? 0.22 : 0.72),
+                            lineWidth: 0.55
+                        )
+                    )
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.name)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(isCurrent ? ClassicTheme.accent : .primary)
+                        .font(.system(size: 12.5, weight: isCurrent ? .semibold : .medium))
+                        .foregroundStyle(
+                            isCurrent
+                                ? (isDark ? Color.white.opacity(0.98) : Color.black.opacity(0.92))
+                                : .primary
+                        )
                         .lineLimit(1)
                     Text(track.artistNames)
                         .font(.system(size: 11))
@@ -226,26 +253,30 @@ private struct ClassicQueueRow: View {
                 if isCurrent {
                     ClassicPlayingIndicator(animating: player.isPlaying)
                 } else if isHovering && !isHistory {
-                    Button {
+                    LiquidGlassBareGlyphButton(
+                        systemName: "xmark",
+                        size: 9.5,
+                        weight: .semibold,
+                        hitSize: 22
+                    ) {
                         player.removeFromUpcoming(track)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
                     }
-                    .buttonStyle(.classicPressable)
+                    .help("从队列移除")
                 } else {
                     Text(track.durationText)
                         .font(.system(size: 10.5).monospacedDigit())
                         .foregroundStyle(.quaternary)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(LiquidGlassRowBackdrop(cornerRadius: 10, isActive: isCurrent, isHovering: isHovering))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .buttonStyle(.classicInteractiveRow)
-        .onHover { isHovering = $0 }
+        .buttonStyle(GlassPressStyle(pressScale: 0.985, pressedOpacity: 0.86))
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.14)) { isHovering = hovering }
+        }
     }
 }
 

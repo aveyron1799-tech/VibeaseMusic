@@ -18,6 +18,11 @@ struct ClassicSkeletonView: View {
                     pulse = true
                 }
             }
+            .onDisappear {
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { pulse = false }
+            }
     }
 }
 
@@ -155,40 +160,24 @@ struct ClassicPlayCountBadge: View {
             Text(Formatters.playCount(count))
                 .font(.system(size: 10, weight: .semibold))
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 7)
+        .foregroundStyle(.white.opacity(0.95))
+        .shadow(color: .black.opacity(0.30), radius: 2, y: 0.5)
+        .padding(.horizontal, 7.5)
         .padding(.vertical, 3.5)
-        .background(.black.opacity(0.55), in: Capsule())
-    }
-}
-
-struct ClassicVIPBadge: View {
-    var body: some View {
-        Text("VIP")
-            .font(.system(size: 8.5, weight: .bold))
-            .foregroundStyle(ClassicTheme.accent)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .overlay(
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .stroke(ClassicTheme.accent.opacity(0.8), lineWidth: 1)
-            )
-    }
-}
-
-struct ClassicQualityTag: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(ClassicTheme.accent)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .overlay(
-                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                    .stroke(ClassicTheme.accent.opacity(0.7), lineWidth: 1)
-            )
+        .background(
+            Capsule()
+                .fill(Color(white: 0.08).opacity(0.52))
+                .overlay(
+                    Capsule().strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(0.34), .white.opacity(0.10)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.6
+                    )
+                )
+        )
     }
 }
 
@@ -199,16 +188,16 @@ struct ClassicPlayOverlayButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "play.fill")
-                .font(.system(size: size * 0.38, weight: .bold))
-                .foregroundStyle(.white)
-                .offset(x: 1)
-                .frame(width: size, height: size)
-                .background(ClassicTheme.accent.opacity(0.92), in: Circle())
-                .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
-        }
-        .buttonStyle(.classicPressable)
+        LiquidGlassCircleButton(
+            systemName: "play.fill",
+            iconSize: size * 0.36,
+            weight: .bold,
+            diameter: size,
+            iconOffset: CGSize(width: 1.5, height: 0),
+            tone: .crystal,
+            prominent: true,
+            action: action
+        )
     }
 }
 
@@ -223,6 +212,7 @@ struct ClassicPlayOverlayButton: View {
 struct ClassicMarqueeText: View {
     let text: String
     var font: Font = .system(size: 13, weight: .medium)
+    var isActive: Bool = true
 
     @State private var textWidth: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
@@ -239,6 +229,7 @@ struct ClassicMarqueeText: View {
                     MarqueeTicker(
                         identity: text,
                         distance: textWidth + gap,
+                        isActive: isActive,
                         content: HStack(spacing: gap) {
                             label.fixedSize()
                             label.fixedSize()
@@ -269,6 +260,7 @@ struct ClassicMarqueeText: View {
 private struct MarqueeTicker<Content: View>: NSViewRepresentable {
     let identity: String
     let distance: CGFloat
+    let isActive: Bool
     let content: Content
 
     func makeNSView(context: Context) -> MarqueeTickerView {
@@ -284,7 +276,7 @@ private struct MarqueeTicker<Content: View>: NSViewRepresentable {
     private func update(_ view: MarqueeTickerView, context: Context) {
         // A nested hosting view does not inherit foreground style or color scheme.
         view.setContent(AnyView(content.environment(\.self, context.environment)))
-        view.run(identity: identity, distance: distance)
+        view.run(identity: identity, distance: distance, isActive: isActive)
     }
 }
 
@@ -293,6 +285,9 @@ private final class MarqueeTickerView: NSView {
     private let fade = CAGradientLayer()
     private var identity: String?
     private var distance: CGFloat = 0
+    private var wantsActive = true
+    private var isWindowVisible = true
+    private var windowObservers: [NSObjectProtocol] = []
 
     private let pointsPerSecond: Double = 24
     private let startDelay: Double = 1.6
@@ -315,6 +310,12 @@ private final class MarqueeTickerView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    deinit {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func setContent(_ content: AnyView) {
@@ -322,11 +323,15 @@ private final class MarqueeTickerView: NSView {
         needsLayout = true
     }
 
-    func run(identity: String, distance: CGFloat) {
-        guard identity != self.identity || abs(distance - self.distance) > 0.5 else { return }
+    func run(identity: String, distance: CGFloat, isActive: Bool) {
+        let geometryChanged = identity != self.identity || abs(distance - self.distance) > 0.5
+        let activeChanged = wantsActive != isActive
         self.identity = identity
         self.distance = distance
-        restart()
+        self.wantsActive = isActive
+        if geometryChanged || activeChanged {
+            updateAnimationState()
+        }
     }
 
     override func layout() {
@@ -341,7 +346,64 @@ private final class MarqueeTickerView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { restart() }
+        removeWindowObservers()
+        if let window {
+            isWindowVisible = !NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+            installWindowObservers(for: window)
+            updateAnimationState()
+        } else {
+            isWindowVisible = false
+            stopAnimations()
+        }
+    }
+
+    private func installWindowObservers(for window: NSWindow) {
+        let nc = NotificationCenter.default
+        windowObservers = [
+            nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+        ]
+    }
+
+    private func removeWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+    }
+
+    private func refreshVisibility() {
+        guard let window else { return }
+        let next = !NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        guard next != isWindowVisible else { return }
+        isWindowVisible = next
+        updateAnimationState()
+    }
+
+    private func stopAnimations() {
+        host.layer?.removeAnimation(forKey: "marquee")
+        fade.removeAnimation(forKey: "marquee")
+    }
+
+    private func updateAnimationState() {
+        guard wantsActive, isWindowVisible, distance > 0, window != nil else {
+            stopAnimations()
+            return
+        }
+        restart()
     }
 
     private func restart() {
@@ -355,6 +417,7 @@ private final class MarqueeTickerView: NSView {
         scroll.beginTime = begin
         scroll.repeatCount = .infinity
         scroll.isRemovedOnCompletion = false
+        scroll.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         layer.add(scroll, forKey: "marquee")
 
         // The leading edge only fades once the first character starts leaving.
@@ -365,6 +428,7 @@ private final class MarqueeTickerView: NSView {
         lead.beginTime = begin
         lead.fillMode = .forwards
         lead.isRemovedOnCompletion = false
+        lead.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
         fade.add(lead, forKey: "marquee")
     }
 }

@@ -5,6 +5,7 @@ public enum SamplerConstants {
     public static let padsPerBank = 16
     public static let bankCount = 4
     public static let bankNames = ["A", "B", "C", "D"]
+    public static let chokeGroupCount = 8
     public static let ppq = 960
     public static let ticksPerBar = ppq * 4
     public static let maxPatterns = 32
@@ -187,6 +188,72 @@ public struct MasterSettings: Codable, Hashable, Sendable {
     public init() {}
 }
 
+public struct DeckBookmark: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var assetID: UUID?
+    public var title: String
+    public var subtitle: String
+    public var selectionLower: Int?
+    public var selectionUpper: Int?
+    public var markers: [SliceMarker]
+    public var cursor: Int
+    public var visibleLower: Double?
+    public var visibleUpper: Double?
+    public var pitchSemitones: Double
+    public var lastUsedAt: Date
+
+    public init(id: String, assetID: UUID? = nil, title: String, subtitle: String = "",
+                selectionLower: Int? = nil, selectionUpper: Int? = nil,
+                markers: [SliceMarker] = [], cursor: Int = 0,
+                visibleLower: Double? = nil, visibleUpper: Double? = nil,
+                pitchSemitones: Double = 0,
+                lastUsedAt: Date = Date()) {
+        self.id = id
+        self.assetID = assetID
+        self.title = title
+        self.subtitle = subtitle
+        self.selectionLower = selectionLower
+        self.selectionUpper = selectionUpper
+        self.markers = markers
+        self.cursor = cursor
+        self.visibleLower = visibleLower
+        self.visibleUpper = visibleUpper
+        self.pitchSemitones = pitchSemitones
+        self.lastUsedAt = lastUsedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, assetID, title, subtitle, selectionLower, selectionUpper, markers, cursor,
+             visibleLower, visibleUpper, pitchSemitones, lastUsedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        assetID = try c.decodeIfPresent(UUID.self, forKey: .assetID)
+        title = try c.decode(String.self, forKey: .title)
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        selectionLower = try c.decodeIfPresent(Int.self, forKey: .selectionLower)
+        selectionUpper = try c.decodeIfPresent(Int.self, forKey: .selectionUpper)
+        markers = try c.decodeIfPresent([SliceMarker].self, forKey: .markers) ?? []
+        cursor = try c.decodeIfPresent(Int.self, forKey: .cursor) ?? 0
+        visibleLower = try c.decodeIfPresent(Double.self, forKey: .visibleLower)
+        visibleUpper = try c.decodeIfPresent(Double.self, forKey: .visibleUpper)
+        pitchSemitones = try c.decodeIfPresent(Double.self, forKey: .pitchSemitones) ?? 0
+        lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt) ?? Date()
+    }
+
+    public var selection: Range<Int>? {
+        guard let lo = selectionLower, let hi = selectionUpper, hi > lo else { return nil }
+        return lo..<hi
+    }
+
+    public var visible: Range<Double>? {
+        guard let lo = visibleLower, let hi = visibleUpper, hi > lo else { return nil }
+        return lo..<hi
+    }
+}
+
 public struct SamplerProject: Codable, Hashable, Identifiable, Sendable {
     public static let currentVersion = 1
 
@@ -203,6 +270,8 @@ public struct SamplerProject: Codable, Hashable, Identifiable, Sendable {
     public var patterns: [Pattern]
     public var arrangement: [SongSection]
     public var master: MasterSettings
+    /// Saved deck editing states (slices, selection, viewport) for sources used in this project.
+    public var deckBookmarks: [DeckBookmark]
 
     public init(id: UUID = UUID(), name: String, bpm: Double = 90) {
         version = Self.currentVersion
@@ -216,6 +285,27 @@ public struct SamplerProject: Codable, Hashable, Identifiable, Sendable {
         patterns = [Pattern(name: "A1")]
         arrangement = []
         master = MasterSettings()
+        deckBookmarks = []
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, id, name, createdAt, updatedAt, bpm, swing, pads, patterns, arrangement, master, deckBookmarks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(Int.self, forKey: .version)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        bpm = try c.decode(Double.self, forKey: .bpm)
+        swing = try c.decode(Double.self, forKey: .swing)
+        pads = try c.decode([PadSettings].self, forKey: .pads)
+        patterns = try c.decode([Pattern].self, forKey: .patterns)
+        arrangement = try c.decode([SongSection].self, forKey: .arrangement)
+        master = try c.decode(MasterSettings.self, forKey: .master)
+        deckBookmarks = try c.decodeIfPresent([DeckBookmark].self, forKey: .deckBookmarks) ?? []
     }
 
     public func patternIndex(_ id: UUID) -> Int? { patterns.firstIndex { $0.id == id } }

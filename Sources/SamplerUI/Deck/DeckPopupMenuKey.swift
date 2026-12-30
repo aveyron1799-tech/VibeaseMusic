@@ -37,8 +37,10 @@ struct DeckPopupMenuKey<Label: View>: View {
                     .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(isEnabled ? SK.inkSecondary : SK.inkDisabled)
             }
+            .fixedSize()
         }
         .buttonStyle(.skKey(light: light, padding: padding))
+        .fixedSize()
         .background { MenuAnchorBridge(view: $anchorView) }
         .disabled(!isEnabled)
         .help(help)

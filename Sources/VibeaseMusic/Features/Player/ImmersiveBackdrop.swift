@@ -165,7 +165,10 @@ private final class BackdropLayerView: NSView {
     private let vignette = CAGradientLayer()
     private let grain = CALayer()
     private var artwork: ImmersiveBackdropArtwork?
-    private var isDrifting = true
+    private var wantsDrifting = true
+    private var isWindowVisible = true
+    private var isEffectivelyDrifting = true
+    private var windowObservers: [NSObjectProtocol] = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -195,11 +198,21 @@ private final class BackdropLayerView: NSView {
         vignette.startPoint = CGPoint(x: 0.5, y: 0.5)
         vignette.endPoint = CGPoint(x: 1.15, y: 1.15)
 
+        if let pattern = Self.grainPatternColor {
+            grain.backgroundColor = pattern
+        }
+
         [drift, shade, vignette, grain].forEach(layer.addSublayer)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -224,10 +237,16 @@ private final class BackdropLayerView: NSView {
     }
 
     func setDrifting(_ drifting: Bool) {
-        guard drifting != isDrifting else { return }
-        isDrifting = drifting
+        wantsDrifting = drifting
+        applyEffectiveDrift()
+    }
+
+    private func applyEffectiveDrift() {
+        let effective = wantsDrifting && isWindowVisible && window != nil
+        guard effective != isEffectivelyDrifting else { return }
+        isEffectivelyDrifting = effective
         // Freeze in place rather than removing the rotation, so resuming never jumps.
-        if drifting {
+        if effective {
             let paused = drift.timeOffset
             drift.speed = 1
             drift.timeOffset = 0
@@ -242,7 +261,51 @@ private final class BackdropLayerView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { startDrift() }
+        removeWindowObservers()
+        if let window {
+            isWindowVisible = !NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+            installWindowObservers(for: window)
+            startDrift()
+        } else {
+            isWindowVisible = false
+        }
+        applyEffectiveDrift()
+    }
+
+    private func installWindowObservers(for window: NSWindow) {
+        let nc = NotificationCenter.default
+        windowObservers = [
+            nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+        ]
+    }
+
+    private func removeWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+    }
+
+    private func refreshVisibility() {
+        guard let window else { return }
+        let next = !NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        guard next != isWindowVisible else { return }
+        isWindowVisible = next
+        applyEffectiveDrift()
     }
 
     override func layout() {
@@ -261,7 +324,7 @@ private final class BackdropLayerView: NSView {
         bloom.anchorPoint = CGPoint(x: 0.42, y: 0.56)
         shade.frame = bounds
         vignette.frame = bounds
-        layoutGrain()
+        grain.frame = bounds
         CATransaction.commit()
     }
 
@@ -274,14 +337,15 @@ private final class BackdropLayerView: NSView {
             rotation.duration = duration
             rotation.repeatCount = .infinity
             rotation.isRemovedOnCompletion = false
-            rotation.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+            // Blurred 170s/110s rotations step < 0.2 deg/frame at 15 fps — halves full-screen GPU fill rate.
+            rotation.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15)
             target.add(rotation, forKey: "drift")
         }
     }
 
     // MARK: Grain
 
-    private static let grainTile: CGImage? = {
+    private static let grainPatternColor: CGColor? = {
         let side = 256
         var generator = SystemRandomNumberGenerator()
         var pixels = [UInt8](repeating: 0, count: side * side * 4)
@@ -294,31 +358,11 @@ private final class BackdropLayerView: NSView {
             pixels[index + 2] = premultiplied
             pixels[index + 3] = alpha
         }
-        return CGContext(
+        guard let cg = CGContext(
             data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )?.makeImage()
+        )?.makeImage() else { return nil }
+        let image = NSImage(cgImage: cg, size: NSSize(width: 128, height: 128))
+        return NSColor(patternImage: image).cgColor
     }()
-
-    /// Dithers the wide, dark gradients: without it 8-bit output shows visible bands.
-    private func layoutGrain() {
-        grain.frame = bounds
-        let scale = window?.backingScaleFactor ?? 2
-        let step = 256 / scale
-        let columns = Int(ceil(bounds.width / step)), rows = Int(ceil(bounds.height / step))
-        let needed = columns * rows
-        var tiles = grain.sublayers ?? []
-        while tiles.count < needed {
-            let tile = CALayer()
-            tile.contents = Self.grainTile
-            grain.addSublayer(tile)
-            tiles.append(tile)
-        }
-        for (index, tile) in tiles.enumerated() {
-            tile.isHidden = index >= needed
-            guard index < needed else { continue }
-            tile.frame = CGRect(x: CGFloat(index % columns) * step, y: CGFloat(index / columns) * step,
-                                width: step, height: step)
-        }
-    }
 }

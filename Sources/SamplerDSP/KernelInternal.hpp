@@ -60,6 +60,10 @@ public:
         return true;
     }
 
+    bool empty() const noexcept {
+        return head.load(std::memory_order_acquire) == tail.load(std::memory_order_acquire);
+    }
+
     T *slots = nullptr;
     std::atomic<uint32_t> head{0};
     std::atomic<uint32_t> tail{0};
@@ -98,6 +102,7 @@ enum class CmdKind : uint8_t {
     DeckSetRange,
     DeckStop,
     DeckSetGain,
+    DeckSetPitch,
     Trigger,
     Release,
 };
@@ -172,6 +177,7 @@ struct Command {
         DeckBufferPayload deckBuffer;
         DeckPlayPayload deckPlay;
         float deckGain;
+        float deckPitch;
         PerformancePayload perf;
     };
 };
@@ -232,6 +238,17 @@ struct Smooth {
         }
         return value;
     }
+
+    inline void skip(int frames) noexcept {
+        if (remaining <= 0 || frames <= 0) return;
+        if (frames >= remaining) {
+            value = target;
+            remaining = 0;
+        } else {
+            value += step * static_cast<float>(frames);
+            remaining -= frames;
+        }
+    }
 };
 
 struct SmoothD {
@@ -266,6 +283,17 @@ struct SmoothD {
             if (remaining == 0) value = target;
         }
         return value;
+    }
+
+    inline void skip(int frames) noexcept {
+        if (remaining <= 0 || frames <= 0) return;
+        if (frames >= remaining) {
+            value = target;
+            remaining = 0;
+        } else {
+            value += step * static_cast<double>(frames);
+            remaining -= frames;
+        }
     }
 };
 
@@ -371,6 +399,7 @@ struct DeckState {
     BufferView attached;
     DeckReader readers[kMaxDeckReaders];
     Smooth gain;
+    Smooth pitch;
     uint64_t nextSerial = 1;
 };
 
@@ -440,6 +469,10 @@ struct ReverbState {
     double baseMs[8] = {29.7, 33.1, 37.9, 41.3, 47.7, 53.1, 59.9, 67.3};
     Smooth size;
     Smooth dampCoef;
+    bool awake = false;
+    int silentSamples = 0;
+    bool clearing = false;
+    int clearCursor = 0;
 };
 
 struct DelayState {
@@ -452,6 +485,10 @@ struct DelayState {
     Smooth toneCoef;
     float lpL = 0.0f;
     float lpR = 0.0f;
+    bool awake = false;
+    int silentSamples = 0;
+    bool clearing = false;
+    int clearCursor = 0;
 };
 
 struct LimiterState {
@@ -466,6 +503,8 @@ struct LimiterState {
     int active = 0;
     Smooth blend;
     float ceiling = static_cast<float>(kCeiling);
+    bool awake = false;
+    int silentSamples = 0;
 };
 
 struct MasterState {
@@ -478,6 +517,16 @@ struct MasterState {
     float compReduction = 1.0f;
     float compAttackCoef = 0.99792f;
     float compReleaseCoef = 0.999826f;
+    float compCachedA = -1.0f;
+    float compCachedThreshold = 0.0f;
+    float compCachedInvRatio = 0.0f;
+    float compCachedMakeUp = 1.0f;
+    float djCachedVal = 0.0f;
+    float djCachedG = 0.0f;
+    float djCachedA = 0.0f;
+    bool djCachedLowPass = false;
+    bool djHasCache = false;
+    bool djHasState = false;
     double delayTargetSamples = 36000.0;
     SvfState djSvf;
     DelayState delay;
@@ -563,7 +612,43 @@ struct EngineState {
     bool renderedAnyBlock = false;
     bool tokensDirty = false;
     double deckFrameNow = -1.0;
+
+    uint64_t activeVoiceMask = 0;
+    uint64_t activeTailMask[3]{0, 0, 0};
+    uint8_t activeClickMask = 0;
+    uint8_t activeDeckMask = 0;
+    bool metersNonZero = false;
+    bool statusPublishedIdle = false;
+    std::atomic<bool> idleFlag{true};
 };
+
+inline void setVoiceBit(EngineState &e, int idx) noexcept {
+    if (idx >= 0 && idx < kMaxVoices) e.activeVoiceMask |= (1ull << idx);
+}
+inline void clearVoiceBit(EngineState &e, int idx) noexcept {
+    if (idx >= 0 && idx < kMaxVoices) e.activeVoiceMask &= ~(1ull << idx);
+}
+inline void setTailBit(EngineState &e, int idx) noexcept {
+    if (idx >= 0 && idx < kMaxTails) e.activeTailMask[idx >> 6] |= (1ull << (idx & 63));
+}
+inline void clearTailBit(EngineState &e, int idx) noexcept {
+    if (idx >= 0 && idx < kMaxTails) e.activeTailMask[idx >> 6] &= ~(1ull << (idx & 63));
+}
+inline bool hasActiveTails(const EngineState &e) noexcept {
+    return (e.activeTailMask[0] | e.activeTailMask[1] | e.activeTailMask[2]) != 0;
+}
+inline void setClickBit(EngineState &e, int idx) noexcept {
+    if (idx >= 0 && idx < 4) e.activeClickMask |= static_cast<uint8_t>(1u << idx);
+}
+inline void clearClickBit(EngineState &e, int idx) noexcept {
+    if (idx >= 0 && idx < 4) e.activeClickMask &= static_cast<uint8_t>(~(1u << idx));
+}
+inline void setDeckBit(EngineState &e, int idx) noexcept {
+    if (idx >= 0 && idx < kMaxDeckReaders) e.activeDeckMask |= static_cast<uint8_t>(1u << idx);
+}
+inline void clearDeckBit(EngineState &e, int idx) noexcept {
+    if (idx >= 0 && idx < kMaxDeckReaders) e.activeDeckMask &= static_cast<uint8_t>(~(1u << idx));
+}
 
 inline float sanitizeFloat(float x, float fallback = 0.0f) noexcept {
     return std::isfinite(x) ? x : fallback;
@@ -699,7 +784,9 @@ int releaseFrames(const SDEngine &e, float releaseMs) noexcept;
 int smoothFrames(const SDEngine &e) noexcept;
 void initStatusStore(StatusStore &s) noexcept;
 void publishStatus(SDEngine &e) noexcept;
-void renderBlock(SDEngine &e, float *outL, float *outR, uint32_t frames) noexcept;
+bool renderBlock(SDEngine &e, float *outL, float *outR, uint32_t frames) noexcept;
+void processPendingCommandsOnly(SDEngine &e) noexcept;
+bool isEngineIdle(const SDEngine &e) noexcept;
 
 } // namespace sampler
 

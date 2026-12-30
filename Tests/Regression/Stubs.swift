@@ -3,6 +3,7 @@ import AVFoundation
 struct Track: Codable { let id: Int; var name: String { "Track \(id)" }; var duration: Double { 60 }; func playability(privilege: Int?, isLoggedIn: Bool, vipType: Int) -> (reason: String?, unused: Int) { (nil,0) } }
 struct ParsedLyrics {
     func activeIndex(at time: TimeInterval) -> Int? { nil }
+    func cueTimes(lead: TimeInterval = 0.2) -> [TimeInterval] { [] }
 }
 enum LyricsParser { static func parse(_ input: Int) -> ParsedLyrics { ParsedLyrics() } }
 struct UserProfile { var userId: Int; var vipType = 0 }

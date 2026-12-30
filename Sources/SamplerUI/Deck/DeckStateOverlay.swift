@@ -244,6 +244,11 @@ private struct DeckProgressBar: View {
                                 sweep = 1.0
                             }
                         }
+                        .onDisappear {
+                            var transaction = Transaction(animation: nil)
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) { sweep = -0.34 }
+                        }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))

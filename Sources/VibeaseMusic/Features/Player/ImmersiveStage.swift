@@ -459,7 +459,7 @@ private struct StageControls: View {
                 LiquidGlassHeartButton(trackID: track.id, size: 15, hitSize: 34)
             }
             ImmersiveTransport(spacing: 14, glyphScale: 0.92)
-            ClassicScrubberLane()
+            ClassicScrubberLane(isActive: pointer.controlsVisible)
                 .frame(width: 380)
             HStack(spacing: 4) {
                 if NSScreen.screens.count > 1 {

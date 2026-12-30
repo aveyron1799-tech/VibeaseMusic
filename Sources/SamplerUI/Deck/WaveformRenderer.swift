@@ -539,7 +539,8 @@ enum WaveformRenderer {
                               rulerHeight: CGFloat, selection: Range<Int>?,
                               markers: [SliceMarker], slices: [Range<Int>],
                               hoveredMarkerID: UUID?, hoveredStartFlag: Bool,
-                              soundingSliceIndex: Int?) -> (image: CGImage?, hitBoxes: [FlagHitBox]) {
+                              soundingSliceIndex: Int?,
+                              selectedSliceIndex: Int? = nil) -> (image: CGImage?, hitBoxes: [FlagHitBox]) {
         let s = max(scale, 1)
         let pw = max(Int((size.width * s).rounded()), 1)
         let ph = max(Int((size.height * s).rounded()), 1)
@@ -585,13 +586,15 @@ enum WaveformRenderer {
         let flagFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
 
         func drawFlag(number: Int, x: CGFloat, maxWidth: CGFloat, isSounding: Bool,
-                      isHovered: Bool, isStartAnchor: Bool) -> CGRect {
+                      isSelected: Bool, isHovered: Bool, isStartAnchor: Bool) -> CGRect {
             let title = "\(number)"
             let textColor: NSColor = isSounding
                 ? NSColor(hex: 0xF3EBDC)
                 : isHovered
                     ? NSColor(hex: 0x141211)
-                    : NSColor(hex: 0xEFEAE1)
+                    : isSelected
+                        ? NSColor(hex: 0xFFFFFF)
+                        : NSColor(hex: 0xEFEAE1)
             let attrs: [NSAttributedString.Key: Any] = [.font: flagFont, .foregroundColor: textColor]
             let textSize = (title as NSString).size(withAttributes: attrs)
             let naturalWidth = max(ceil(textSize.width) + 10, 18)
@@ -602,10 +605,13 @@ enum WaveformRenderer {
             let borderColor: NSColor
             if isSounding {
                 bgColor = NSColor(hex: 0xEC4949)
-                borderColor = NSColor(hex: 0xF3EBDC).withAlphaComponent(0.55)
+                borderColor = NSColor(hex: 0xF3EBDC).withAlphaComponent(0.65)
             } else if isHovered {
                 bgColor = NSColor(hex: 0xF2A65A)
                 borderColor = NSColor(hex: 0xF3EBDC).withAlphaComponent(0.45)
+            } else if isSelected {
+                bgColor = NSColor(hex: 0xF2A65A).withAlphaComponent(0.36)
+                borderColor = NSColor(hex: 0xF2A65A).withAlphaComponent(0.95)
             } else if isStartAnchor {
                 bgColor = NSColor(srgbRed: 0.27, green: 0.16, blue: 0.16, alpha: 0.94)
                 borderColor = NSColor(hex: 0xEC4949).withAlphaComponent(0.75)
@@ -651,9 +657,19 @@ enum WaveformRenderer {
             let nextX = snap(frameToX(firstSlice.upperBound))
             if x >= -28 && x <= width + 4 {
                 let isSounding = soundingSliceIndex == 0
+                let isSelected = selectedSliceIndex == 0
+                if selection == nil || hoveredStartFlag || isSounding || isSelected {
+                    let lineColor: CGColor = isSounding
+                        ? NSColor(hex: 0xEC4949).withAlphaComponent(0.95).cgColor
+                        : (hoveredStartFlag || isSelected)
+                            ? NSColor(hex: 0xF2A65A).withAlphaComponent(0.95).cgColor
+                            : NSColor(hex: 0xEC4949).withAlphaComponent(0.65).cgColor
+                    ctx.setFillColor(lineColor)
+                    ctx.fill(CGRect(x: x, y: waveTop, width: onePx, height: waveHeight))
+                }
                 let flagRect = drawFlag(number: 1, x: x, maxWidth: max(nextX - x - 1, 14),
-                                        isSounding: isSounding, isHovered: hoveredStartFlag,
-                                        isStartAnchor: true)
+                                        isSounding: isSounding, isSelected: isSelected,
+                                        isHovered: hoveredStartFlag, isStartAnchor: true)
                 hitBoxes.append(FlagHitBox(index: 0, markerID: nil, sliceRange: firstSlice,
                                            rect: flagRect, lineX: x))
             }
@@ -670,11 +686,12 @@ enum WaveformRenderer {
             }()
             let isHovered = hoveredMarkerID == marker.id
             let isSounding = sliceInfo.map { soundingSliceIndex == $0.number - 1 } ?? false
+            let isSelected = sliceInfo.map { selectedSliceIndex == $0.number - 1 } ?? false
 
             let lineColor: CGColor
             if isSounding {
                 lineColor = NSColor(hex: 0xEC4949).withAlphaComponent(0.95).cgColor
-            } else if isHovered {
+            } else if isHovered || isSelected {
                 lineColor = NSColor(hex: 0xF2A65A).withAlphaComponent(0.95).cgColor
             } else if isInRegion {
                 lineColor = NSColor(hex: 0xF2A65A).withAlphaComponent(0.55).cgColor
@@ -688,8 +705,8 @@ enum WaveformRenderer {
             if let info = sliceInfo {
                 let nextX = snap(frameToX(info.range.upperBound))
                 let flagRect = drawFlag(number: info.number, x: x, maxWidth: max(nextX - x - 1, 14),
-                                        isSounding: isSounding, isHovered: isHovered,
-                                        isStartAnchor: false)
+                                        isSounding: isSounding, isSelected: isSelected,
+                                        isHovered: isHovered, isStartAnchor: false)
                 hitBoxes.append(FlagHitBox(index: info.number - 1, markerID: marker.id,
                                            sliceRange: info.range, rect: flagRect, lineX: x))
             } else {

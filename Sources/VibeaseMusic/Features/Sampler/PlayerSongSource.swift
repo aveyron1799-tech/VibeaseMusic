@@ -10,7 +10,7 @@ final class PlayerSongSource: SongSourceProviding {
         player.currentTrack.map { describe($0, quality: player.servedQuality, isTrial: player.isTrial) }
     }
 
-    var playbackPosition: TimeInterval { player.progress }
+    var playbackPosition: TimeInterval { player.currentPlaybackTime }
 
     func pausePlayback() {
         if player.isPlaying { player.pause() }

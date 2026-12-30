@@ -45,7 +45,7 @@ public enum KnobParameter: String, CaseIterable, Identifiable, Sendable {
         case .delaySend: return String(localized: "延迟")
         case .reverbSend: return String(localized: "混响")
         case .velocity: return String(localized: "力度")
-        case .choke: return String(localized: "互斥组")
+        case .choke: return String(localized: "分组")
         case .delayTime: return String(localized: "延迟时间")
         case .delayFeedback: return String(localized: "反馈")
         case .delayTone: return String(localized: "延迟音色")
@@ -126,17 +126,22 @@ public enum KnobParameter: String, CaseIterable, Identifiable, Sendable {
     }
 
     @MainActor
-    public func setNormalized(_ raw: Double, in session: SamplerSession) {
+    public func setNormalized(_ raw: Double, in session: SamplerSession, syncGroup: Bool = true) {
         let value = min(max(raw, 0), 1)
         let padIndex = session.selectedPad
-        func pad(_ change: (inout PadSettings) -> Void) { session.editPad(padIndex, coalesce: rawValue, change) }
+        func singlePad(_ change: (inout PadSettings) -> Void) {
+            session.editPad(padIndex, coalesce: rawValue, syncGroup: false, change)
+        }
+        func pad(_ change: (inout PadSettings) -> Void) {
+            session.editPad(padIndex, coalesce: rawValue, syncGroup: syncGroup, change)
+        }
         func master(_ change: (inout MasterSettings) -> Void) { session.edit(coalesce: rawValue) { change(&$0.master) } }
         switch self {
         case .start, .end:
             guard let asset = session.project.pads[padIndex].assetID.flatMap(session.library.asset) else { return }
             let frame = Int((value * Double(asset.frameCount)).rounded())
             let gap = max(Int(asset.sampleRate * 0.005), 1)
-            pad {
+            singlePad {
                 if self == .start { $0.startFrame = min(frame, max($0.endFrame - gap, 0)) }
                 else { $0.endFrame = min(max(frame, $0.startFrame + gap), asset.frameCount) }
             }
@@ -158,7 +163,7 @@ public enum KnobParameter: String, CaseIterable, Identifiable, Sendable {
         case .delaySend: pad { $0.delaySend = value }
         case .reverbSend: pad { $0.reverbSend = value }
         case .velocity: pad { $0.velocitySensitivity = value }
-        case .choke: pad { $0.chokeGroup = Int((value * 8).rounded()) }
+        case .choke: singlePad { $0.chokeGroup = Int((value * 8).rounded()) }
         case .delayTime: master { $0.delayBeats = Self.delayTimes[Int((value * Double(Self.delayTimes.count - 1)).rounded())] }
         case .delayFeedback: master { $0.delayFeedback = value * 0.95 }
         case .delayTone: master { $0.delayTone = value }
@@ -171,10 +176,10 @@ public enum KnobParameter: String, CaseIterable, Identifiable, Sendable {
     }
 
     @MainActor
-    public func reset(in session: SamplerSession) {
-        guard self == .start || self == .end else { return setNormalized(defaultNormalized, in: session) }
+    public func reset(in session: SamplerSession, syncGroup: Bool = true) {
+        guard self == .start || self == .end else { return setNormalized(defaultNormalized, in: session, syncGroup: syncGroup) }
         guard let asset = session.project.pads[session.selectedPad].assetID.flatMap(session.library.asset) else { return }
-        session.editPad(session.selectedPad) {
+        session.editPad(session.selectedPad, syncGroup: false) {
             if self == .start { $0.startFrame = min(asset.startFrame, $0.endFrame - 1) }
             else { $0.endFrame = max(asset.endFrame, $0.startFrame + 1) }
         }

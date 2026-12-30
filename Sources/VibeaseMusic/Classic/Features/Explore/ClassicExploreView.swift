@@ -290,36 +290,81 @@ struct ClassicToplistGrid: View {
         ) {
             ForEach(toplists) { toplist in
                 NavigationLink(value: Destination.playlist(toplist.id)) {
-                    HStack(spacing: 14) {
-                        CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(256))
-                            .frame(width: 110, height: 110)
-                            .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.standard, style: .continuous))
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(toplist.name)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text(toplist.updateFrequency ?? "")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
-                            VStack(alignment: .leading, spacing: 3) {
-                                ForEach(Array(toplist.tracks.prefix(3).enumerated()), id: \.offset) { i, preview in
-                                    Text("\(i + 1). \(preview.first) - \(preview.second)")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(10)
-                    .background(.primary.opacity(0.04),
-                                in: RoundedRectangle(cornerRadius: ClassicTheme.Radius.large, style: .continuous))
-                    .contentShape(Rectangle())
+                    ClassicToplistCard(toplist: toplist)
                 }
                 .buttonStyle(.classicInteractiveCard)
             }
+        }
+    }
+}
+
+private struct ClassicToplistCard: View {
+    let toplist: ToplistItem
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        let cardRadius: CGFloat = 18
+        let shape = RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
+        let coverShape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+
+        HStack(spacing: 14) {
+            CachedAsyncImage(url: toplist.coverImgUrl?.resizedImageURL(256))
+                .frame(width: 108, height: 108)
+                .clipShape(coverShape)
+                .overlay(
+                    coverShape.strokeBorder(
+                        LinearGradient(
+                            colors: isDark
+                                ? [.white.opacity(0.28), .white.opacity(0.06)]
+                                : [.white.opacity(0.92), .black.opacity(0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.65
+                    )
+                )
+                .shadow(color: .black.opacity(isDark ? 0.28 : 0.10), radius: 6, y: 2.5)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(toplist.name)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if let freq = toplist.updateFrequency, !freq.isEmpty {
+                    Text(freq)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                }
+                if !toplist.tracks.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(toplist.tracks.prefix(3).enumerated()), id: \.offset) { i, preview in
+                            Text("\(i + 1). \(preview.first) - \(preview.second)")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(11)
+        .background {
+            LiquidGlassCardSurface(cornerRadius: cardRadius, isHovering: isHovering)
+        }
+        .clipShape(shape)
+        .shadow(
+            color: .black.opacity(isDark ? (isHovering ? 0.28 : 0.16) : (isHovering ? 0.08 : 0.04)),
+            radius: isHovering ? 12 : 6,
+            y: isHovering ? 4 : 2
+        )
+        .contentShape(shape)
+        .onUnoccludedHover { hovering in
+            withAnimation(.easeOut(duration: 0.18)) { isHovering = hovering }
         }
     }
 }

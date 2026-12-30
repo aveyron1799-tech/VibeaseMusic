@@ -165,6 +165,7 @@ bool initializeEngine(SDEngine &e, double sampleRate, uint32_t maxFrames) noexce
 
     e.deck = DeckState{};
     e.deck.gain.snap(1.0f);
+    e.deck.pitch.snap(0.0f);
 
     e.bend.snap(0.0f);
     e.bendTarget.store(0.0f, std::memory_order_relaxed);
@@ -430,7 +431,22 @@ void sd_destroy(SDEngine *engine) {
 
 void sd_render(SDEngine *engine, float *outL, float *outR, uint32_t frames) {
     if (!engine || !outL || !outR || frames == 0) return;
-    sampler::renderBlock(*engine, outL, outR, frames);
+    (void)sampler::renderBlock(*engine, outL, outR, frames);
+}
+
+bool sd_render_block(SDEngine *engine, float *outL, float *outR, uint32_t frames) {
+    if (!engine || !outL || !outR || frames == 0) return false;
+    return sampler::renderBlock(*engine, outL, outR, frames);
+}
+
+void sd_process_commands(SDEngine *engine) {
+    if (!engine) return;
+    sampler::processPendingCommandsOnly(*engine);
+}
+
+bool sd_is_idle(const SDEngine *engine) {
+    if (!engine) return true;
+    return sampler::isEngineIdle(*engine);
 }
 
 void sd_get_status(SDEngine *engine, SDStatus *out) {
@@ -764,6 +780,15 @@ void sd_deck_set_gain(SDEngine *engine, float gain) {
     Command cmd{};
     cmd.kind = CmdKind::DeckSetGain;
     cmd.deckGain = clampf(finiteOr(gain, 1.0f), 0.0f, 4.0f);
+    pushControl(*engine, cmd);
+}
+
+void sd_deck_set_pitch(SDEngine *engine, float semitones) {
+    if (!engine) return;
+    reclaimRetiredObjects(*engine);
+    Command cmd{};
+    cmd.kind = CmdKind::DeckSetPitch;
+    cmd.deckPitch = clampf(finiteOr(semitones, 0.0f), -24.0f, 24.0f);
     pushControl(*engine, cmd);
 }
 

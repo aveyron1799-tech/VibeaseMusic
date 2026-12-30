@@ -8,42 +8,83 @@ public final class WindowManager: NSObject {
     public static let shared = WindowManager()
 
     public weak var mainWindow: NSWindow?
+    var openMainWindowAction: (() -> Void)?
+
+    /// Whether any regular application window (main window, sampler, settings,
+    /// alerts, etc.) is currently visible on screen. Non-activating floating
+    /// overlays such as desktop lyrics and the menu bar panel are excluded so
+    /// clicking the Dock icon still restores the main window.
+    public static var hasVisibleAppWindow: Bool {
+        NSApp.windows.contains { isVisibleAppWindow($0) }
+    }
+
+    static func isVisibleAppWindow(_ window: NSWindow) -> Bool {
+        guard window.isVisible, !window.isMiniaturized else { return false }
+        if window is NSPanel { return false }
+        if DesktopLyricsController.shared.owns(window) { return false }
+        if MenuBarPanelController.shared.activePanelWindow === window { return false }
+        return window.canBecomeMain
+    }
 
     /// Brings the main window to front and activates the application.
-    public static func showMainWindow() {
+    /// Returns `true` when the main window was restored or requested to open.
+    @discardableResult
+    public static func showMainWindow() -> Bool {
         ImmersiveStageController.shared.dismiss()
+        if NSApp.isHidden {
+            NSApp.unhide(nil)
+        }
         NSApp.activate(ignoringOtherApps: true)
-        if let window = shared.mainWindow {
+        if let window = resolveMainWindow() {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             window.makeKeyAndOrderFront(nil)
             window.orderFrontRegardless()
-        } else {
-            for window in NSApp.windows where !(window is NSPanel) && window.canBecomeMain {
-                shared.mainWindow = window
-                window.makeKeyAndOrderFront(nil)
-                window.orderFrontRegardless()
-                break
-            }
+            return true
         }
+        if let openMainWindow = shared.openMainWindowAction {
+            openMainWindow()
+            return true
+        }
+        return false
     }
 
     /// Hides the main window (music continues in background).
     public static func hideMainWindow() {
-        if let window = shared.mainWindow {
+        if let window = resolveMainWindow() {
             window.orderOut(nil)
-        } else {
-            for window in NSApp.windows where !(window is NSPanel) && window.canBecomeMain {
-                window.orderOut(nil)
-            }
         }
     }
 
     /// Toggles the main window visibility.
     public static func toggleMainWindow() {
-        if let window = shared.mainWindow, window.isVisible && window.isKeyWindow {
+        if let window = resolveMainWindow(), window.isVisible && window.isKeyWindow {
             hideMainWindow()
         } else {
             showMainWindow()
         }
+    }
+
+    private static func resolveMainWindow() -> NSWindow? {
+        if let window = shared.mainWindow {
+            return window
+        }
+        let samplerWindow = SamplerWindowController.shared.window
+        let candidates = NSApp.windows.filter { window in
+            !(window is NSPanel)
+                && window.canBecomeMain
+                && window !== samplerWindow
+                && !DesktopLyricsController.shared.owns(window)
+                && MenuBarPanelController.shared.activePanelWindow !== window
+                && !(window.identifier?.rawValue.contains("Settings") ?? false)
+        }
+        let match = candidates.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true })
+            ?? candidates.first
+        if let match {
+            shared.mainWindow = match
+        }
+        return match
     }
 }
 
@@ -63,6 +104,13 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
         if let window = notification.object as? NSWindow, window == WindowManager.shared.mainWindow {
             WindowManager.shared.mainWindow = nil
         }
+    }
+
+    func window(
+        _ window: NSWindow,
+        willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = []
+    ) -> NSApplication.PresentationOptions {
+        [.fullScreen, .autoHideMenuBar]
     }
 }
 
@@ -257,6 +305,107 @@ struct WindowAccessor: NSViewRepresentable {
             }
         }
         return 92
+    }
+}
+
+// MARK: - Window Occlusion / Visibility Observer
+
+/// Reports whether the hosting `NSWindow` is actually visible on screen (not hidden,
+/// miniaturized, ordered out, or fully occluded by other windows) so views can stop
+/// timers and Core Animation work when invisible.
+struct WindowVisibilityObserver: NSViewRepresentable {
+    let onChange: (Bool) -> Void
+
+    final class ProbeView: NSView {
+        var onChange: ((Bool) -> Void)?
+        private var observers: [NSObjectProtocol] = []
+        private var lastVisible: Bool?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeObservers()
+            if let window {
+                installObservers(for: window)
+                evaluate()
+            } else {
+                publish(false)
+            }
+        }
+
+        deinit {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+
+        private func installObservers(for window: NSWindow) {
+            let nc = NotificationCenter.default
+            observers = [
+                nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.evaluate() }
+                },
+                nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.evaluate() }
+                },
+                nc.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.evaluate() }
+                },
+                nc.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.publish(false) }
+                },
+                nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.evaluate() }
+                },
+                nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.evaluate() }
+                },
+            ]
+        }
+
+        private func removeObservers() {
+            for observer in observers {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            observers.removeAll()
+        }
+
+        private func evaluate() {
+            guard let window else {
+                publish(false)
+                return
+            }
+            let visible = !NSApp.isHidden
+                && window.isVisible
+                && !window.isMiniaturized
+                && window.occlusionState.contains(.visible)
+            publish(visible)
+        }
+
+        private func publish(_ visible: Bool) {
+            guard lastVisible != visible else { return }
+            lastVisible = visible
+            onChange?(visible)
+        }
+    }
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.onChange = onChange
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.onChange = onChange
+    }
+}
+
+extension View {
+    func onWindowVisibilityChange(_ perform: @escaping (Bool) -> Void) -> some View {
+        background(
+            WindowVisibilityObserver(onChange: perform)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        )
     }
 }
 

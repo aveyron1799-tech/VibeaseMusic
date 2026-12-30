@@ -347,7 +347,8 @@ public final class MicRecorder {
         watchTask?.cancel()
         watchTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(30))
+                let intervalMs = self?.state == .monitoring ? 120 : 66
+                try? await Task.sleep(for: .milliseconds(intervalMs))
                 guard !Task.isCancelled, let self else { return }
                 self.pump()
             }

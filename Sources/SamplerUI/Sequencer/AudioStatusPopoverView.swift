@@ -23,7 +23,13 @@ struct AudioStatusPopoverView: View {
                     .font(SK.bodyStrong)
                     .foregroundStyle(SK.ink)
                 Spacer(minLength: 8)
-                Text(hasError ? String(localized: "输出异常") : (session.engine.isRunning ? String(localized: "运行中") : String(localized: "未启动")))
+                Text(
+                    hasError
+                        ? String(localized: "输出异常")
+                        : (session.engine.isRunning
+                           ? (session.engine.isStandby ? String(localized: "运行中 · 节能待机") : String(localized: "运行中"))
+                           : String(localized: "未启动"))
+                )
                     .font(SK.label)
                     .foregroundStyle(hasError ? SK.accent : (session.engine.isRunning ? SK.green : SK.inkSecondary))
             }

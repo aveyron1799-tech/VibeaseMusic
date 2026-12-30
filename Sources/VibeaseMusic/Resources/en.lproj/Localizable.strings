@@ -216,7 +216,6 @@
 "较高" = "Higher";
 "极高" = "Extreme";
 "无损" = "Lossless";
-"高解析" = "Hi-Res";
 "无损与 Hi-Res 需要黑胶 VIP，未开通时自动回落到可用音质" = "Lossless and Hi-Res require VIP; falls back automatically otherwise";
 "灰色歌曲解锁" = "Unblock Gray Tracks";
 "无版权 / 下架歌曲自动从第三方音源（酷我、酷狗等）匹配播放" = "Unavailable tracks are matched from third-party sources (Kuwo, Kugou, etc.)";
@@ -327,3 +326,4 @@
 "退出全屏（Esc）" = "Exit Full Screen (Esc)";
 "仅在此显示器显示" = "Show on This Display Only";
 "在所有显示器上显示" = "Show on All Displays";
+"从队列移除" = "Remove from Queue";

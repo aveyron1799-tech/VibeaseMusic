@@ -18,14 +18,14 @@ struct ClassicCollectionsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Picker("", selection: $tab) {
-                    ForEach(Tab.allCases) { tab in
-                        Text(LocalizedStringKey(tab.rawValue)).tag(tab)
-                    }
+                LiquidGlassSegmentedPicker(
+                    selection: $tab,
+                    options: Tab.allCases,
+                    density: .standard,
+                    useGlassTrack: true
+                ) { tab in
+                    String(localized: String.LocalizationValue(tab.rawValue))
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 180)
                 .padding(.horizontal, ClassicTheme.Layout.contentInset)
                 .padding(.top, 12)
 

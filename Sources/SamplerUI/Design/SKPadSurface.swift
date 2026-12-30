@@ -22,6 +22,9 @@ struct SKPadSurface: NSViewRepresentable {
         private var configuration: SKPadSurface?
         private var isHeld = false
         private var didStartDrag = false
+        private var isLongPressArmed = false
+        private var mouseDownPoint: CGPoint = .zero
+        private var longPressTimer: Timer?
 
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -96,6 +99,7 @@ struct SKPadSurface: NSViewRepresentable {
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             super.viewWillMove(toWindow: newWindow)
             if newWindow == nil {
+                cancelLongPress()
                 letGo()
                 unsubscribe()
             } else if token == nil {
@@ -127,25 +131,77 @@ struct SKPadSurface: NSViewRepresentable {
             glow.add(fade, forKey: "flash")
         }
 
-        // MARK: Mouse
+        // MARK: Mouse (Click to play & focus deck, Long-press or ⌘+drag to swap pads)
 
         override func mouseDown(with event: NSEvent) {
             guard let configuration else { return }
+            cancelLongPress()
             didStartDrag = false
+            mouseDownPoint = convert(event.locationInWindow, from: nil)
             configuration.session.selectPad(configuration.pad)
-            // Command starts a drag to move the pad; it must stay silent.
+            // Command starts an instant silent drag to swap/copy the pad.
             guard !event.modifierFlags.contains(.command) else { return }
-            let y = convert(event.locationInWindow, from: nil).y
-            // Higher on the pad is louder, as on a real one hit towards its centre.
-            let velocity = 1 - Double(min(max(y / max(bounds.height, 1), 0), 1)) * 0.65
+
+            let velocity = 1 - Double(min(max(mouseDownPoint.y / max(bounds.height, 1), 0), 1)) * 0.65
             isHeld = true
             configuration.session.hitPad(configuration.pad, velocity: velocity)
+            configuration.session.focusDeck(forPad: configuration.pad)
             press(true)
+
+            if configuration.isLoaded {
+                let timer = Timer(timeInterval: 0.30, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.armLongPressDrag() }
+                }
+                RunLoop.main.add(timer, forMode: .common)
+                longPressTimer = timer
+            }
+        }
+
+        private func armLongPressDrag() {
+            longPressTimer = nil
+            guard isHeld, !didStartDrag, configuration?.isLoaded == true else { return }
+            isLongPressArmed = true
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            liftForDrag(true)
+            NSCursor.openHand.set()
+        }
+
+        private func cancelLongPress() {
+            longPressTimer?.invalidate()
+            longPressTimer = nil
+            if isLongPressArmed {
+                isLongPressArmed = false
+                liftForDrag(false)
+                NSCursor.arrow.set()
+            }
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard let configuration, configuration.isLoaded, !didStartDrag,
-                  event.modifierFlags.contains(.command) else { return }
+            guard let configuration, configuration.isLoaded, !didStartDrag else { return }
+            let pt = convert(event.locationInWindow, from: nil)
+            let distance = hypot(pt.x - mouseDownPoint.x, pt.y - mouseDownPoint.y)
+
+            if event.modifierFlags.contains(.command) {
+                guard distance >= 3 else { return }
+                beginPadDrag(with: event, configuration: configuration)
+                return
+            }
+
+            if isLongPressArmed {
+                guard distance >= 4 else { return }
+                cancelLongPress()
+                letGo()
+                beginPadDrag(with: event, configuration: configuration)
+                return
+            }
+
+            // Moving far away before the long-press threshold cancels drag arming.
+            if distance > 14 {
+                cancelLongPress()
+            }
+        }
+
+        private func beginPadDrag(with event: NSEvent, configuration: SKPadSurface) {
             didStartDrag = true
             let item = NSPasteboardItem()
             item.setString("\(configuration.pad)", forType: SamplerPasteboard.pad)
@@ -154,7 +210,10 @@ struct SKPadSurface: NSViewRepresentable {
             beginDraggingSession(with: [dragging], event: event, source: self)
         }
 
-        override func mouseUp(with event: NSEvent) { letGo() }
+        override func mouseUp(with event: NSEvent) {
+            cancelLongPress()
+            letGo()
+        }
 
         private func letGo() {
             guard isHeld, let configuration else { return }
@@ -169,6 +228,25 @@ struct SKPadSurface: NSViewRepresentable {
             base.shadowOpacity = down ? 0.15 : 0.5
             layer?.sublayerTransform = down ? CATransform3DMakeScale(0.982, 0.982, 1) : CATransform3DIdentity
             CATransaction.commit()
+        }
+
+        private func liftForDrag(_ lifted: Bool) {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.14)
+            base.shadowOpacity = lifted ? 0.72 : (isHeld ? 0.15 : 0.5)
+            base.shadowRadius = lifted ? 7 : 3
+            selection.strokeColor = lifted ? NSColor(hex: 0xF2A65A).cgColor : NSColor(hex: 0xF3EBDC).cgColor
+            selection.lineWidth = lifted ? 2.2 : 1.5
+            layer?.sublayerTransform = lifted
+                ? CATransform3DMakeScale(1.03, 1.03, 1)
+                : (isHeld ? CATransform3DMakeScale(0.982, 0.982, 1) : CATransform3DIdentity)
+            CATransaction.commit()
+        }
+
+        func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+            didStartDrag = false
+            cancelLongPress()
+            NSCursor.arrow.set()
         }
 
         private func snapshot() -> NSImage? {

@@ -26,7 +26,7 @@ struct ClassicCoverCard: View {
                     size: size
                 )
             }
-            .buttonStyle(.classicInteractiveCard)
+            .buttonStyle(.classicInteractiveCard(isHovering: isHovering))
 
             if let onPlay, isHovering {
                 ClassicPlayOverlayButton(action: onPlay)
@@ -63,7 +63,7 @@ struct ClassicNavigationCoverCard: View {
                     playCount: playCount
                 )
             }
-            .buttonStyle(.classicInteractiveCard)
+            .buttonStyle(.classicInteractiveCard(isHovering: isHovering))
 
             if let onPlay, isHovering {
                 ClassicPlayOverlayButton(action: onPlay)
@@ -174,19 +174,15 @@ private struct ClassicShelfPagerOverlay: View {
     private func pagerButton(direction: Int, available: Bool) -> some View {
         let visible = isHovering && available
         let label: LocalizedStringKey = direction < 0 ? "上一页" : "下一页"
-        return Button {
+        return LiquidGlassCircleButton(
+            systemName: direction < 0 ? "chevron.left" : "chevron.right",
+            iconSize: 12,
+            weight: .semibold,
+            diameter: 32,
+            tone: .adaptive
+        ) {
             controller.scrollByPage(direction: direction)
-        } label: {
-            Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 30, height: 30)
-                .classicCompatGlass(interactive: true, in: Circle())
-                .overlay(Circle().strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
-                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
         .opacity(visible ? 1 : 0)
         .allowsHitTesting(visible)
         .accessibilityLabel(label)
@@ -228,9 +224,7 @@ struct ClassicErrorStateView: View {
         } description: {
             Text(message)
         } actions: {
-            Button("重试", action: retry)
-                .buttonStyle(.borderedProminent)
-                .tint(ClassicTheme.accent)
+            LiquidGlassCapsuleButton("重试", role: .prominent, action: retry)
         }
     }
 }

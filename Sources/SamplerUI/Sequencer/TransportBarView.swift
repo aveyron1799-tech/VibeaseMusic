@@ -5,8 +5,8 @@ import SwiftUI
 /// Top 56 pt hardware transport bar integrated into the window's title bar.
 struct TransportBarView: View {
     let session: SamplerSession
+    var isFullScreen: Bool = false
 
-    @State private var isFullScreen = false
     @State private var isRenamingProject = false
     @State private var projectDraftName = ""
     @FocusState private var isRenameFocused: Bool
@@ -25,9 +25,7 @@ struct TransportBarView: View {
         }
         .frame(height: SK.topBarHeight)
         .background {
-            TransportWindowBridge { fullScreen in
-                isFullScreen = fullScreen
-            }
+            TransportWindowBridge(allowsWindowDrag: !isFullScreen) { _ in }
         }
         .sheet(isPresented: $showExportSheet) {
             ExportSheetView(session: session)
@@ -124,11 +122,12 @@ struct TransportBarView: View {
             HStack(spacing: 2) {
                 SKIconKey(
                     systemName: session.isPlaying ? "stop.fill" : "play.fill",
-                    help: "播放 / 停止 (空格)",
+                    help: "播放 / 停止音序器（焦点在音序器时按空格，任意时刻按 ⇧空格）",
                     isOn: session.isPlaying,
                     light: SK.ivory,
                     size: 11
                 ) {
+                    session.playbackFocus = .sequencer
                     session.togglePlay()
                 }
 

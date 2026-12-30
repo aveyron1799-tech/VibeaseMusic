@@ -80,6 +80,8 @@ final class PlaybackBarsView: NSView {
 
     private var configuration: Configuration?
     private var bars: [CALayer] = []
+    private var windowObservers: [NSObjectProtocol] = []
+    private var isWindowVisible = true
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -89,6 +91,12 @@ final class PlaybackBarsView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -109,8 +117,56 @@ final class PlaybackBarsView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        // Core Animation drops running animations when a layer leaves the tree.
-        if window != nil { startAnimations() }
+        removeWindowObservers()
+        if let window {
+            // Status bar windows stay visible in the system menu bar; regular windows
+            // should suspend repeating Core Animation when hidden, miniaturized, or occluded.
+            let isStatusBar = window.level == .statusBar
+            isWindowVisible = isStatusBar || (!NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible))
+            if !isStatusBar {
+                installWindowObservers(for: window)
+            }
+            startAnimations()
+        } else {
+            isWindowVisible = false
+            for bar in bars { bar.removeAnimation(forKey: "playback") }
+        }
+    }
+
+    private func installWindowObservers(for window: NSWindow) {
+        let nc = NotificationCenter.default
+        windowObservers = [
+            nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+            nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshVisibility() }
+            },
+        ]
+    }
+
+    private func removeWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+    }
+
+    private func refreshVisibility() {
+        guard let window else { return }
+        let next = !NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+        guard next != isWindowVisible else { return }
+        isWindowVisible = next
+        startAnimations()
     }
 
     private func rebuild() {
@@ -160,7 +216,7 @@ final class PlaybackBarsView: NSView {
         guard let configuration else { return }
         for (index, bar) in bars.enumerated() {
             bar.removeAnimation(forKey: "playback")
-            guard configuration.animating, window != nil else { continue }
+            guard configuration.animating, isWindowVisible, window != nil else { continue }
             bar.add(animation(for: index, configuration), forKey: "playback")
         }
     }
@@ -184,6 +240,9 @@ final class PlaybackBarsView: NSView {
         animation.calculationMode = .cubic
         animation.repeatCount = .infinity
         animation.isRemovedOnCompletion = false
+        // Cap render-server cadence to 15 fps so menu-bar & indicator animations
+        // never force WindowServer / ProMotion displays into 60–120 Hz compositing.
+        animation.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15)
         return animation
     }
 }

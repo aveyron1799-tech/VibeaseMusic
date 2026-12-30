@@ -31,6 +31,22 @@ struct ParsedLyrics: Hashable {
         }
         return result
     }
+
+    /// Deduplicated media-timeline timestamps at which `activeIndex(at: t + lead)` transitions.
+    func cueTimes(lead: TimeInterval = 0.2) -> [TimeInterval] {
+        guard !lines.isEmpty else { return [] }
+        var times: [TimeInterval] = []
+        times.reserveCapacity(lines.count)
+        var last: TimeInterval = -1
+        for line in lines {
+            let cue = max(0, line.time - lead)
+            if cue - last >= 0.04 {
+                times.append(cue)
+                last = cue
+            }
+        }
+        return times
+    }
 }
 
 enum LyricsParser {

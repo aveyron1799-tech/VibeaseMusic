@@ -6,9 +6,16 @@ struct ClassicInteractiveCardStyle: ButtonStyle {
     var showShadow = true
     var hoverScale: CGFloat = 1.02
     var pressScale: CGFloat = 0.98
+    var externalHover: Bool? = nil
 
     func makeBody(configuration: Configuration) -> some View {
-        BodyView(configuration: configuration, showShadow: showShadow, hoverScale: hoverScale, pressScale: pressScale)
+        BodyView(
+            configuration: configuration,
+            showShadow: showShadow,
+            hoverScale: hoverScale,
+            pressScale: pressScale,
+            externalHover: externalHover
+        )
     }
 
     private struct BodyView: View {
@@ -16,10 +23,13 @@ struct ClassicInteractiveCardStyle: ButtonStyle {
         let showShadow: Bool
         let hoverScale: CGFloat
         let pressScale: CGFloat
-        @State private var isHovering = false
+        let externalHover: Bool?
+        @State private var isSelfHovering = false
+
+        private var isHovering: Bool { externalHover ?? isSelfHovering }
 
         var body: some View {
-            configuration.label
+            let styled = configuration.label
                 .scaleEffect(configuration.isPressed ? pressScale : (isHovering ? hoverScale : 1.0))
                 .shadow(
                     color: showShadow && isHovering ? .black.opacity(0.15) : .clear,
@@ -29,7 +39,12 @@ struct ClassicInteractiveCardStyle: ButtonStyle {
                 )
                 .animation(ClassicAnimation.spring, value: configuration.isPressed)
                 .animation(ClassicAnimation.spring, value: isHovering)
-                .onSettledHover { isHovering = $0 }
+
+            if externalHover == nil {
+                styled.onSettledHover { isSelfHovering = $0 }
+            } else {
+                styled
+            }
         }
     }
 }
@@ -75,42 +90,11 @@ struct ClassicPressableButtonStyle: ButtonStyle {
     }
 }
 
-/// Filter chips (category pickers).
-struct ClassicChipButtonStyle: ButtonStyle {
-    var isSelected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        BodyView(configuration: configuration, isSelected: isSelected)
-    }
-
-    private struct BodyView: View {
-        let configuration: Configuration
-        let isSelected: Bool
-        @State private var isHovering = false
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    Capsule().fill(
-                        isSelected
-                            ? AnyShapeStyle(ClassicTheme.accent)
-                            : AnyShapeStyle(.primary.opacity(isHovering ? 0.1 : 0.06))
-                    )
-                )
-                .foregroundStyle(isSelected ? .white : .primary)
-                .scaleEffect(configuration.isPressed ? 0.95 : (isHovering ? 1.03 : 1.0))
-                .animation(ClassicAnimation.spring, value: configuration.isPressed)
-                .animation(ClassicAnimation.spring, value: isHovering)
-                .onUnoccludedHover { isHovering = $0 }
-        }
-    }
-}
-
 extension ButtonStyle where Self == ClassicInteractiveCardStyle {
     static var classicInteractiveCard: ClassicInteractiveCardStyle { ClassicInteractiveCardStyle() }
+    static func classicInteractiveCard(isHovering: Bool) -> ClassicInteractiveCardStyle {
+        ClassicInteractiveCardStyle(externalHover: isHovering)
+    }
 }
 
 extension ButtonStyle where Self == ClassicInteractiveRowStyle {
@@ -121,6 +105,8 @@ extension ButtonStyle where Self == ClassicPressableButtonStyle {
     static var classicPressable: ClassicPressableButtonStyle { ClassicPressableButtonStyle() }
 }
 
-extension ButtonStyle where Self == ClassicChipButtonStyle {
-    static func classicChip(isSelected: Bool) -> ClassicChipButtonStyle { ClassicChipButtonStyle(isSelected: isSelected) }
+extension ButtonStyle where Self == LiquidGlassChipButtonStyle {
+    static func classicChip(isSelected: Bool) -> LiquidGlassChipButtonStyle {
+        LiquidGlassChipButtonStyle(isSelected: isSelected)
+    }
 }

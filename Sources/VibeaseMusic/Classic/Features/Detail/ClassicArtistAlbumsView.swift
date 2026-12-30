@@ -47,14 +47,15 @@ struct ClassicArtistAlbumsView: View {
 
                     Spacer()
 
-                    Picker("筛选", selection: $filter) {
-                        ForEach(AlbumFilter.allCases) { item in
-                            Text(LocalizedStringKey(item.rawValue)).tag(item)
-                        }
+                    LiquidGlassSegmentedPicker(
+                        selection: $filter,
+                        options: AlbumFilter.allCases,
+                        density: .standard,
+                        useGlassTrack: true
+                    ) { item in
+                        String(localized: String.LocalizationValue(item.rawValue))
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
+                    .accessibilityLabel("筛选")
                 }
                 .padding(.horizontal, ClassicTheme.Layout.contentInset)
                 .padding(.top, 16)
@@ -113,11 +114,9 @@ struct ClassicArtistAlbumsView: View {
                     ProgressView()
                         .controlSize(.small)
                 } else {
-                    Button("加载更多专辑") {
+                    LiquidGlassCapsuleButton("加载更多专辑", role: .secondary) {
                         Task { await loadMore() }
                     }
-                    .buttonStyle(.bordered)
-                    .tint(ClassicTheme.accent)
                 }
                 Spacer()
             }

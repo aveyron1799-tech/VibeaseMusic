@@ -140,7 +140,14 @@ struct ArrangeView: View {
         }
         .padding(SK.inset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .skModule()
+        .skModule(isFocused: session.playbackFocus == .sequencer)
+        .background {
+            ModuleFocusCatcher {
+                if session.playbackFocus != .sequencer {
+                    session.playbackFocus = .sequencer
+                }
+            }
+        }
     }
 
     private var emptyTimelineState: some View {

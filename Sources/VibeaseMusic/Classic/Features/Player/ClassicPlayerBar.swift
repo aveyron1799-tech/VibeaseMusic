@@ -41,9 +41,9 @@ struct ClassicPlayerBar: View {
         GeometryReader { proxy in
             let barWidth = proxy.size.width
             let showInlineVolume = barWidth >= 840
-            let showQualityBadge = barWidth >= 900
+            let showUnblockBadge = barWidth >= 920 && player.unblockSource != nil
             let maxSide = max(180, (barWidth - 24 - 24 - 260) / 2)
-            let sideWidth = min(showInlineVolume ? 268 : 210, maxSide)
+            let sideWidth = min(showInlineVolume ? (showUnblockBadge ? 280 : 268) : 210, maxSide)
 
             HStack(spacing: 12) {
                 songInfoSection
@@ -52,7 +52,7 @@ struct ClassicPlayerBar: View {
                     .frame(maxWidth: .infinity)
                 optionsSection(
                     showInlineVolume: showInlineVolume,
-                    showQualityBadge: showQualityBadge
+                    showUnblockBadge: showUnblockBadge
                 )
                 .frame(width: sideWidth, alignment: .trailing)
             }
@@ -155,7 +155,8 @@ struct ClassicPlayerBar: View {
                 HStack(spacing: 5) {
                     ClassicMarqueeText(
                         text: player.currentTrack?.name ?? String(localized: "未在播放"),
-                        font: .system(size: 13, weight: .semibold)
+                        font: .system(size: 13, weight: .semibold),
+                        isActive: !player.showNowPlaying
                     )
                     .foregroundStyle(p.base.opacity(p.primaryOpacity))
                     .shadow(color: p.glyphShadowColor, radius: p.glyphShadowRadius, y: 0.5)
@@ -333,24 +334,20 @@ struct ClassicPlayerBar: View {
             }
             .frame(height: 32)
 
-            ClassicScrubberLane(diffused: isDiffused)
+            ClassicScrubberLane(diffused: isDiffused, isActive: !player.showNowPlaying)
         }
         .padding(.vertical, 4)
         .opacity(player.hasCurrentTrack ? 1 : 0.55)
     }
 
-    // MARK: - Right: quality badge / panels / inline or popover volume
+    // MARK: - Right: unblock source badge / panels / inline or popover volume
 
-    private func optionsSection(showInlineVolume: Bool, showQualityBadge: Bool) -> some View {
+    private func optionsSection(showInlineVolume: Bool, showUnblockBadge: Bool) -> some View {
         HStack(spacing: 4) {
-            if showQualityBadge, let level = player.servedQuality,
-               let quality = AudioQuality(rawValue: level) {
-                GlassMicroBadge(text: quality.badge, diffused: isDiffused)
-                    .padding(.trailing, 3)
-            } else if showQualityBadge, player.unblockSource != nil {
+            if showUnblockBadge, let source = player.unblockSource {
                 GlassMicroBadge(text: String(localized: "音源"), diffused: isDiffused)
                     .padding(.trailing, 3)
-                    .help("来自 \(player.unblockSource ?? "")")
+                    .help("来自 \(source)")
             }
 
             LiquidGlassBareGlyphButton(
@@ -414,7 +411,7 @@ struct ClassicPlayerBar: View {
     }
 }
 
-// MARK: - Achromatic Micro Badge (Quality / VIP)
+// MARK: - Achromatic Micro Badge (VIP / Unblock Source)
 
 struct GlassMicroBadge: View {
     let text: String
@@ -486,6 +483,7 @@ struct ClassicLikeButton: View {
 
 struct ClassicScrubberLane: View {
     var diffused: Bool = false
+    var isActive: Bool = true
 
     @Environment(PlayerService.self) private var player
     @Environment(\.colorScheme) private var colorScheme
@@ -493,9 +491,15 @@ struct ClassicScrubberLane: View {
     @AppStorage("playerBar.showRemainingTime") private var showRemainingTime = false
     @State private var isDragging = false
     @State private var dragProgress: Double = 0
+    @State private var isWindowVisible = true
+    @State private var frozenProgress: Double = 0
+    @State private var progressToken: UUID?
+
+    private var effectivelyActive: Bool { isActive && isWindowVisible }
 
     private var currentValue: Double {
-        isDragging ? dragProgress : player.progress
+        if isDragging { return dragProgress }
+        return effectivelyActive ? player.progress : frozenProgress
     }
 
     private var fraction: Double {
@@ -560,10 +564,33 @@ struct ClassicScrubberLane: View {
             .help("点击切换剩余时间 / 总时长")
         }
         .frame(maxWidth: 460)
+        .onWindowVisibilityChange { visible in
+            isWindowVisible = visible
+        }
+        .onAppear { syncObservation() }
+        .onChange(of: effectivelyActive) { syncObservation() }
         .onDisappear {
+            if let token = progressToken {
+                player.endProgressObservation(token)
+                progressToken = nil
+            }
             if isDragging {
                 isDragging = false
                 player.isScrubbing = false
+            }
+        }
+    }
+
+    private func syncObservation() {
+        if effectivelyActive {
+            if progressToken == nil {
+                progressToken = player.beginProgressObservation()
+            }
+        } else {
+            frozenProgress = player.currentPlaybackTime
+            if let token = progressToken {
+                player.endProgressObservation(token)
+                progressToken = nil
             }
         }
     }

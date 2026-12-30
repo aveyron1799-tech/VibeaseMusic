@@ -17,11 +17,20 @@ struct TransportPositionDisplay: NSViewRepresentable {
         private var text = "01.1.1"
         private var isCountIn = false
         private var driver: DisplayLinkDriver?
+        private static let displayFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        private static let centeredParagraph: NSParagraphStyle = {
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center
+            return p
+        }()
+        private static let countInColor = NSColor(hex: 0xEC4949)
+        private static let playingColor = NSColor(hex: 0xF3EBDC)
+        private static let idleColor = NSColor(hex: 0xEFEAE1).withAlphaComponent(0.75)
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
-            driver = DisplayLinkDriver { [weak self] in
+            driver = DisplayLinkDriver(preferredFPS: 24) { [weak self] in
                 self?.refresh()
             }
         }
@@ -83,14 +92,11 @@ struct TransportPositionDisplay: NSViewRepresentable {
         }
 
         override func draw(_ dirtyRect: NSRect) {
-            let color = isCountIn ? NSColor(hex: 0xEC4949) : (isPlaying ? NSColor(hex: 0xF3EBDC) : NSColor(hex: 0xEFEAE1).withAlphaComponent(0.75))
-            let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.alignment = .center
+            let color = isCountIn ? Self.countInColor : (isPlaying ? Self.playingColor : Self.idleColor)
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
+                .font: Self.displayFont,
                 .foregroundColor: color,
-                .paragraphStyle: paragraph,
+                .paragraphStyle: Self.centeredParagraph,
             ]
             let attributed = NSAttributedString(string: text, attributes: attrs)
             let measured = attributed.size()
@@ -129,7 +135,7 @@ struct TransportRecordLamp: NSViewRepresentable {
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
-            driver = DisplayLinkDriver { [weak self] in
+            driver = DisplayLinkDriver(preferredFPS: 15) { [weak self] in
                 self?.refresh()
             }
         }
@@ -233,11 +239,19 @@ struct MasterLevelMeterView: NSViewRepresentable {
         private var holdTimeR: CFTimeInterval = 0
         private var clipped = false
         private var lastTickTime: CFTimeInterval = 0
+        private struct QuantizedVisual: Equatable {
+            var litL: Int
+            var litR: Int
+            var holdL: Int
+            var holdR: Int
+            var clipped: Bool
+        }
+        private var lastVisual = QuantizedVisual(litL: 0, litR: 0, holdL: -1, holdR: -1, clipped: false)
 
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
-            driver = DisplayLinkDriver { [weak self] in
+            driver = DisplayLinkDriver(preferredFPS: 30) { [weak self] in
                 self?.step()
             }
         }
@@ -341,8 +355,6 @@ struct MasterLevelMeterView: NSViewRepresentable {
                 holdR = max(levelR, holdR - Float(dt * 0.85))
             }
 
-            needsDisplay = true
-
             if !isActive, levelL <= 0.002, levelR <= 0.002, holdL <= 0.002, holdR <= 0.002 {
                 levelL = 0
                 levelR = 0
@@ -350,6 +362,27 @@ struct MasterLevelMeterView: NSViewRepresentable {
                 holdR = 0
                 driver?.setRunning(false)
             }
+
+            let litL = Self.litSegments(for: levelL)
+            let litR = Self.litSegments(for: levelR)
+            let holdQuantL = holdL > 0.02 ? Int((min(holdL, 1) * 60).rounded()) : -1
+            let holdQuantR = holdR > 0.02 ? Int((min(holdR, 1) * 60).rounded()) : -1
+            let visual = QuantizedVisual(litL: litL, litR: litR, holdL: holdQuantL, holdR: holdQuantR, clipped: clipped)
+            if visual != lastVisual {
+                lastVisual = visual
+                needsDisplay = true
+            }
+        }
+
+        private static func litSegments(for level: Float) -> Int {
+            let segments = 14
+            var count = 0
+            for idx in 0..<segments {
+                if level >= Float(idx) / Float(segments) + 0.015 {
+                    count += 1
+                }
+            }
+            return count
         }
 
         override func draw(_ dirtyRect: NSRect) {
@@ -448,7 +481,7 @@ struct MIDIActivityLamp: NSViewRepresentable {
         override init(frame: NSRect) {
             super.init(frame: frame)
             wantsLayer = true
-            driver = DisplayLinkDriver { [weak self] in
+            driver = DisplayLinkDriver(preferredFPS: 24) { [weak self] in
                 self?.step()
             }
         }

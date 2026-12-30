@@ -16,6 +16,11 @@ struct WaveformCanvasView: NSViewRepresentable {
     let cursor: Int
     let isDeckPlaying: Bool
     let isLiveChop: Bool
+    let previewedSliceIndex: Int?
+    let selectedPad: Int
+    let selectedPadRange: Range<Double>?
+    let selectedPadColor: NSColor
+    let deckRevealRevision: Int
     let onDropFile: (URL) -> Void
 
     func makeNSView(context: Context) -> WaveformCanvasNSView {
@@ -33,7 +38,12 @@ struct WaveformCanvasView: NSViewRepresentable {
                    markers: markers,
                    cursor: cursor,
                    isDeckPlaying: isDeckPlaying,
-                   isLiveChop: isLiveChop)
+                   isLiveChop: isLiveChop,
+                   previewedSliceIndex: previewedSliceIndex,
+                   selectedPad: selectedPad,
+                   selectedPadRange: selectedPadRange,
+                   selectedPadColor: selectedPadColor,
+                   deckRevealRevision: deckRevealRevision)
     }
 }
 
@@ -44,6 +54,7 @@ final class WaveformCanvasNSView: NSView {
     private let session: SamplerSession
     private let viewport: DeckViewportCoordinator
     private var viewportToken: UUID?
+    private var hitToken: UUID?
     var onDropFile: ((URL) -> Void)?
 
     // MARK: Separate CALayers
@@ -52,7 +63,18 @@ final class WaveformCanvasNSView: NSView {
     private let sliceTintLayer = CALayer()
     private let activeSliceLayer = CALayer()
     private let activeSliceTopBar = CALayer()
+    private let activePadSliceLayer = CALayer()
+    private let activePadSliceTopBar = CALayer()
     private let waveformLayer = CALayer()
+
+    private let selectedPadContainer = CALayer()
+    private let selectedPadFillLayer = CALayer()
+    private let selectedPadTopBar = CALayer()
+    private let selectedPadBottomBar = CALayer()
+    private let selectedPadStartEdge = CALayer()
+    private let selectedPadEndEdge = CALayer()
+    private let selectedPadStartGrip = CAShapeLayer()
+    private let selectedPadEndGrip = CAShapeLayer()
 
     private let selectionContainer = CALayer()
     private let selectionFillLayer = CALayer()
@@ -71,6 +93,10 @@ final class WaveformCanvasNSView: NSView {
     private let playheadLayer = CALayer()
     private let playheadGlow = CALayer()
     private let playheadCaret = CAShapeLayer()
+
+    private let padPlayheadLayer = CALayer()
+    private let padPlayheadGlow = CALayer()
+    private let padPlayheadCaret = CAShapeLayer()
 
     private let dropBorderLayer = CAShapeLayer()
 
@@ -109,6 +135,7 @@ final class WaveformCanvasNSView: NSView {
         var hoveredMarkerID: UUID?
         var hoveredStartFlag: Bool
         var soundingSliceIndex: Int?
+        var selectedSliceIndex: Int?
     }
 
     private var lastGridKey: GridKey?
@@ -127,20 +154,44 @@ final class WaveformCanvasNSView: NSView {
     private var cursorFrame = 0
     private var isDeckPlaying = false
     private var isLiveChop = false
+    private var previewedSliceIndex: Int?
+    private var selectedPad = 0
+    private var selectedPadRange: Range<Double>?
+    private var selectedPadColor: NSColor = SK.padNSColor(0)
+    private var deckRevealRevision = -1
+    private var selectedPadStartGripRect: CGRect = .null
+    private var selectedPadEndGripRect: CGRect = .null
+    private var hoveredPadEdge: Int = 0 // -1 start, 1 end, 0 none
+
+    private struct TrackedPadPlayback {
+        var pad: Int
+        var range: Range<Double>
+        var reverse: Bool
+        var color: NSColor
+    }
+    private var trackedPadPlaybacks: [TrackedPadPlayback] = []
+    private var activePadHighlightRange: Range<Double>?
+    private var activePadHighlightColor: NSColor = NSColor(hex: 0xF2A65A)
 
     // MARK: Interaction & CADisplayLink
 
     private enum DragMode {
         case none
         case selecting(anchorFrame: Int, startPoint: CGPoint, didMove: Bool)
-        case resizingLeft(fixedUpper: Int)
-        case resizingRight(fixedLower: Int)
-        case movingMarker(id: UUID, sliceRange: Range<Int>?, startPoint: CGPoint, didMove: Bool)
-        case startFlagClick(sliceRange: Range<Int>)
+        case resizingLeft(fixedUpper: Int, linked: [SamplerSession.LinkedPadBoundary])
+        case resizingRight(fixedLower: Int, linked: [SamplerSession.LinkedPadBoundary])
+        case movingMarker(id: UUID, sliceIndex: Int?, sliceRange: Range<Int>?,
+                          linked: [SamplerSession.LinkedPadBoundary],
+                          grabOffsetX: CGFloat, startPoint: CGPoint, didMove: Bool)
+        case movingStartFlag(sliceRange: Range<Int>, upperLimit: Int,
+                             linked: [SamplerSession.LinkedPadBoundary],
+                             grabOffsetX: CGFloat, startPoint: CGPoint, didMove: Bool)
+        case draggingPadEdge(drag: SamplerSession.PadDeckEdgeDrag)
         case scrubbingRuler
     }
 
     private var dragMode: DragMode = .none
+    private var dragHitHandleLimit = false
     private var lastDragPoint: CGPoint = .zero
     private var lastDragModifiers: NSEvent.ModifierFlags = []
     private var hoveredMarkerID: UUID?
@@ -149,9 +200,10 @@ final class WaveformCanvasNSView: NSView {
     private var soundingSliceIndex: Int?
     private var trackingArea: NSTrackingArea?
 
-    private var displayLink: CADisplayLink?
-    private var displayLinkProxy: WeakDisplayLinkProxy?
+    private var displayDriver: DisplayLinkDriver?
     private var lastFrameTimestamp: CFTimeInterval = 0
+    private var lastDeckPlayheadX: CGFloat = .nan
+    private var lastPadPlayheadX: CGFloat = .nan
 
     init(session: SamplerSession, viewport: DeckViewportCoordinator) {
         self.session = session
@@ -165,6 +217,10 @@ final class WaveformCanvasNSView: NSView {
         setAccessibilityRole(.group)
         setAccessibilityLabel(String(localized: "主波形视图"))
 
+        displayDriver = DisplayLinkDriver(preferredFPS: 60) { [weak self] in
+            self?.onDisplayTick()
+        }
+
         viewportToken = viewport.subscribe { [weak self] range in
             self?.applyVisibleFromCoordinator(range)
         }
@@ -174,10 +230,6 @@ final class WaveformCanvasNSView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    deinit {
-        displayLink?.invalidate()
-    }
-
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -185,17 +237,34 @@ final class WaveformCanvasNSView: NSView {
     private func configureLayers() {
         guard let root = layer else { return }
 
-        for sub in [gridAndRulerLayer, sliceTintLayer, activeSliceLayer, waveformLayer,
-                    selectionContainer, markersLayer, cursorLayer, playheadLayer, dropBorderLayer] {
+        for sub in [gridAndRulerLayer, sliceTintLayer, activeSliceLayer, activePadSliceLayer, waveformLayer,
+                    selectionContainer, selectedPadContainer, markersLayer, cursorLayer, padPlayheadLayer, playheadLayer, dropBorderLayer] {
             sub.contentsGravity = .resize
             root.addSublayer(sub)
         }
+
+        // Persistent selected-pad slice bracket & directly draggable start/end handles.
+        for grip in [selectedPadStartGrip, selectedPadEndGrip] {
+            grip.strokeColor = NSColor(hex: 0x0C0B0A).withAlphaComponent(0.75).cgColor
+            grip.lineWidth = 1
+        }
+        for sub in [selectedPadFillLayer, selectedPadTopBar, selectedPadBottomBar,
+                    selectedPadStartEdge, selectedPadEndEdge, selectedPadStartGrip, selectedPadEndGrip] {
+            selectedPadContainer.addSublayer(sub)
+        }
+        selectedPadContainer.isHidden = true
 
         // Sounding slice wash + lit top highlight bar.
         activeSliceLayer.backgroundColor = NSColor(hex: 0xEC4949).withAlphaComponent(0.13).cgColor
         activeSliceLayer.isHidden = true
         activeSliceTopBar.backgroundColor = NSColor(hex: 0xEC4949).withAlphaComponent(0.85).cgColor
         activeSliceLayer.addSublayer(activeSliceTopBar)
+
+        // Same-source pad slice highlight wash + lit top bar.
+        activePadSliceLayer.backgroundColor = NSColor(hex: 0xF2A65A).withAlphaComponent(0.15).cgColor
+        activePadSliceLayer.isHidden = true
+        activePadSliceTopBar.backgroundColor = NSColor(hex: 0xF2A65A).withAlphaComponent(0.92).cgColor
+        activePadSliceLayer.addSublayer(activePadSliceTopBar)
 
         // Selection sublayers.
         selectionFillLayer.backgroundColor = NSColor(hex: 0xEC4949).withAlphaComponent(0.085).cgColor
@@ -232,6 +301,18 @@ final class WaveformCanvasNSView: NSView {
         playheadLayer.addSublayer(playheadCaret)
         playheadLayer.isHidden = true
 
+        // Pad-triggered slice playhead layer (tinted to the sounding pad's colour).
+        padPlayheadGlow.backgroundColor = NSColor(hex: 0xF2A65A).withAlphaComponent(0.32).cgColor
+        padPlayheadLayer.backgroundColor = NSColor(hex: 0xF2A65A).cgColor
+        padPlayheadLayer.shadowColor = NSColor(hex: 0xF2A65A).cgColor
+        padPlayheadLayer.shadowOpacity = 0.85
+        padPlayheadLayer.shadowRadius = 4
+        padPlayheadLayer.shadowOffset = .zero
+        padPlayheadCaret.fillColor = NSColor(hex: 0xF2A65A).cgColor
+        padPlayheadLayer.addSublayer(padPlayheadGlow)
+        padPlayheadLayer.addSublayer(padPlayheadCaret)
+        padPlayheadLayer.isHidden = true
+
         // File drop highlight border.
         dropBorderLayer.fillColor = nil
         dropBorderLayer.strokeColor = NSColor(hex: 0xF2A65A).withAlphaComponent(0.85).cgColor
@@ -244,7 +325,8 @@ final class WaveformCanvasNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            ensureDisplayLink()
+            subscribePadHits()
+            displayDriver?.attach(to: self)
             updateDisplayLinkActivity()
             refreshAllLayers()
         }
@@ -253,35 +335,92 @@ final class WaveformCanvasNSView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            displayLink?.invalidate()
-            displayLink = nil
-            displayLinkProxy = nil
+            displayDriver?.detach()
+            unsubscribePadHits()
             if let token = viewportToken {
                 viewport.unsubscribe(token)
                 viewportToken = nil
             }
-        } else if viewportToken == nil {
-            viewportToken = viewport.subscribe { [weak self] range in
-                self?.applyVisibleFromCoordinator(range)
+        } else {
+            if viewportToken == nil {
+                viewportToken = viewport.subscribe { [weak self] range in
+                    self?.applyVisibleFromCoordinator(range)
+                }
             }
+            subscribePadHits()
         }
     }
 
-    private func ensureDisplayLink() {
-        guard displayLink == nil, window != nil else { return }
-        let proxy = WeakDisplayLinkProxy { [weak self] in
-            MainActor.assumeIsolated { self?.onDisplayTick() }
+    private func subscribePadHits() {
+        guard hitToken == nil else { return }
+        hitToken = session.onHit { [weak self] hit in
+            guard let self, !hit.isRelease else { return }
+            self.handlePadHit(hit)
         }
-        displayLinkProxy = proxy
-        let link = self.displayLink(target: proxy, selector: #selector(WeakDisplayLinkProxy.step(_:)))
-        link.add(to: .main, forMode: .common)
-        link.isPaused = true
-        displayLink = link
+    }
+
+    private func unsubscribePadHits() {
+        if let token = hitToken {
+            session.removeHitHandler(token)
+            hitToken = nil
+        }
+    }
+
+    private func handlePadHit(_ hit: PadHit) {
+        guard let range = session.deckRange(forPad: hit.pad),
+              session.project.pads.indices.contains(hit.pad) else { return }
+        let settings = session.project.pads[hit.pad]
+        let color = SK.padNSColor(settings.colorIndex)
+        trackedPadPlaybacks.removeAll { $0.pad == hit.pad }
+        trackedPadPlaybacks.append(TrackedPadPlayback(
+            pad: hit.pad, range: range, reverse: settings.reverse, color: color
+        ))
+
+        if case .none = dragMode {
+            revealFrameRangeIfNeeded(range)
+        }
+        updatePlayheadNow()
+        updateDisplayLinkActivity()
+    }
+
+    private func revealFrameRangeIfNeeded(_ range: Range<Double>, ensureEditableWidth: Bool = false) {
+        let total = Double(max(session.deck.frameCount, 1))
+        guard session.deck.frameCount > 0 else { return }
+        let sliceLen = max(range.upperBound - range.lowerBound, 1)
+        var span = max(visible.upperBound - visible.lowerBound, 1)
+
+        // When explicitly clicking a pad on a long zoomed-out song, zoom in just enough so
+        // its Start/End handles are comfortably draggable while preserving neighboring slices.
+        if ensureEditableWidth, bounds.width > 120 {
+            let slicePx = CGFloat(sliceLen / span) * bounds.width
+            if slicePx < 36, sliceLen < total * 0.5 {
+                let targetSpan = min(total, max(sliceLen * 4.5, Double(DeckViewportCoordinator.minimumVisibleFrames)))
+                let center = (range.lowerBound + range.upperBound) * 0.5
+                let targetLower = center - targetSpan * 0.5
+                viewport.setVisible(targetLower..<(targetLower + targetSpan), in: session.deck)
+                return
+            }
+        }
+
+        // Already comfortably in view: keep the user's current scroll position steady.
+        if visible.contains(range.lowerBound)
+            && (range.upperBound <= visible.upperBound || sliceLen > span * 0.85) {
+            return
+        }
+        let targetLower: Double
+        if span >= sliceLen * 1.25 {
+            targetLower = (range.lowerBound + range.upperBound) * 0.5 - span * 0.5
+        } else {
+            targetLower = range.lowerBound - span * 0.12
+        }
+        span = max(span, 1)
+        viewport.setVisible(targetLower..<(targetLower + span), in: session.deck)
     }
 
     private var needsAnimationLoop: Bool {
         if isDeckPlaying { return true }
         if isEdgeAutoScrolling { return true }
+        if !trackedPadPlaybacks.isEmpty { return true }
         if session.engine.status().deckFrame >= 0 { return true }
         return false
     }
@@ -292,7 +431,11 @@ final class WaveformCanvasNSView: NSView {
             return lastDragPoint.x < 0 || lastDragPoint.x > bounds.width
         case .resizingLeft, .resizingRight:
             return lastDragPoint.x < 0 || lastDragPoint.x > bounds.width
-        case .movingMarker(_, _, _, let moved) where moved:
+        case .movingMarker(_, _, _, _, _, _, let moved) where moved:
+            return lastDragPoint.x < 0 || lastDragPoint.x > bounds.width
+        case .movingStartFlag(_, _, _, _, _, let moved) where moved:
+            return lastDragPoint.x < 0 || lastDragPoint.x > bounds.width
+        case .draggingPadEdge:
             return lastDragPoint.x < 0 || lastDragPoint.x > bounds.width
         default:
             return false
@@ -300,12 +443,11 @@ final class WaveformCanvasNSView: NSView {
     }
 
     private func updateDisplayLinkActivity() {
-        ensureDisplayLink()
         let active = needsAnimationLoop
-        if let link = displayLink, link.isPaused == active {
-            if active { lastFrameTimestamp = CACurrentMediaTime() }
-            link.isPaused = !active
+        if active, displayDriver?.isRunning != true {
+            lastFrameTimestamp = CACurrentMediaTime()
         }
+        displayDriver?.setRunning(active)
     }
 
     override func updateTrackingAreas() {
@@ -331,6 +473,7 @@ final class WaveformCanvasNSView: NSView {
         sliceTintLayer.frame = b
         waveformLayer.frame = waveRect
         selectionContainer.frame = b
+        selectedPadContainer.frame = b
         markersLayer.frame = b
         dropBorderLayer.frame = b
         dropBorderLayer.path = CGPath(roundedRect: b.insetBy(dx: 1.5, dy: 1.5), cornerWidth: 7, cornerHeight: 7, transform: nil)
@@ -342,8 +485,13 @@ final class WaveformCanvasNSView: NSView {
 
     func apply(session: SamplerSession, waveformRevision: Int, tempo: TempoEstimate?,
                selection: Range<Int>?, markers: [SliceMarker], cursor: Int,
-               isDeckPlaying: Bool, isLiveChop: Bool) {
+               isDeckPlaying: Bool, isLiveChop: Bool, previewedSliceIndex: Int?,
+               selectedPad: Int, selectedPadRange: Range<Double>?, selectedPadColor: NSColor,
+               deckRevealRevision: Int) {
         let revChanged = self.waveformRevision != waveformRevision
+        let startedDeckPlay = !self.isDeckPlaying && isDeckPlaying
+        let previewChanged = self.previewedSliceIndex != previewedSliceIndex
+        let revealChanged = self.deckRevealRevision != deckRevealRevision
         self.waveformRevision = waveformRevision
         self.tempo = tempo
         self.selection = selection
@@ -351,10 +499,28 @@ final class WaveformCanvasNSView: NSView {
         self.cursorFrame = cursor
         self.isDeckPlaying = isDeckPlaying
         self.isLiveChop = isLiveChop
+        self.previewedSliceIndex = previewedSliceIndex
+        self.selectedPad = selectedPad
+        self.selectedPadRange = selectedPadRange
+        self.selectedPadColor = selectedPadColor
+        self.deckRevealRevision = deckRevealRevision
 
         if revChanged {
             visible = DeckViewportCoordinator.clamped(session.deck.visible, totalFrames: session.deck.frameCount)
             soundingSliceIndex = nil
+            trackedPadPlaybacks.removeAll()
+            activePadHighlightRange = nil
+        }
+        if startedDeckPlay || previewChanged {
+            playheadWasInView = true
+            lastTickVisible = nil
+            if let idx = previewedSliceIndex, session.deck.slices.indices.contains(idx) {
+                let slice = session.deck.slices[idx]
+                revealFrameRangeIfNeeded(Double(slice.lowerBound)..<Double(slice.upperBound))
+            }
+        }
+        if revealChanged, case .none = dragMode, let padRange = selectedPadRange {
+            revealFrameRangeIfNeeded(padRange, ensureEditableWidth: true)
         }
 
         updateAccessibilitySummary()
@@ -442,15 +608,17 @@ final class WaveformCanvasNSView: NSView {
             CATransaction.commit()
         }
 
-        // 4. Selection layers (instant geometry update, no bitmap work)
+        // 4. Selection & selected-pad slice layers (instant geometry update, no bitmap work)
         layoutSelectionLayers()
+        layoutSelectedPadLayer()
 
         // 5. Markers & slice flags
         refreshMarkersLayer()
 
-        // 6. Cursor & sounding slice layer
+        // 6. Cursor & sounding slice layers
         layoutCursorLayer()
         layoutActiveSliceLayer()
+        layoutActivePadSliceLayer()
     }
 
     private func refreshMarkersLayer() {
@@ -459,7 +627,8 @@ final class WaveformCanvasNSView: NSView {
         let mKey = MarkerKey(visible: visible, size: bounds.size, scale: scale,
                              selection: selection, markers: markers,
                              hoveredMarkerID: hoveredMarkerID, hoveredStartFlag: hoveredStartFlag,
-                             soundingSliceIndex: soundingSliceIndex)
+                             soundingSliceIndex: soundingSliceIndex,
+                             selectedSliceIndex: previewedSliceIndex)
         guard mKey != lastMarkerKey else { return }
         lastMarkerKey = mKey
         let result = WaveformRenderer.renderMarkers(
@@ -467,7 +636,8 @@ final class WaveformCanvasNSView: NSView {
             rulerHeight: Self.rulerHeight, selection: selection,
             markers: markers, slices: session.deck.slices,
             hoveredMarkerID: hoveredMarkerID, hoveredStartFlag: hoveredStartFlag,
-            soundingSliceIndex: soundingSliceIndex
+            soundingSliceIndex: soundingSliceIndex,
+            selectedSliceIndex: previewedSliceIndex
         )
         flagHitBoxes = result.hitBoxes
         CATransaction.begin()
@@ -589,6 +759,126 @@ final class WaveformCanvasNSView: NSView {
         activeSliceTopBar.frame = CGRect(x: 0, y: 0, width: x1 - x0, height: 2)
     }
 
+    private func layoutActivePadSliceLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        guard let range = activePadHighlightRange else {
+            activePadSliceLayer.isHidden = true
+            return
+        }
+        let scale = backingScale
+        let waveTop = DeckFormatting.snapPixel(Self.rulerHeight, scale: scale)
+        let x0 = max(frameToX(range.lowerBound), 0)
+        let x1 = min(frameToX(range.upperBound), bounds.width)
+        guard x1 > x0 else {
+            activePadSliceLayer.isHidden = true
+            return
+        }
+        activePadSliceLayer.backgroundColor = activePadHighlightColor.withAlphaComponent(0.14).cgColor
+        activePadSliceTopBar.backgroundColor = activePadHighlightColor.withAlphaComponent(0.92).cgColor
+        activePadSliceLayer.isHidden = false
+        activePadSliceLayer.frame = CGRect(x: x0, y: waveTop, width: x1 - x0, height: max(bounds.height - waveTop, 1))
+        activePadSliceTopBar.frame = CGRect(x: 0, y: 0, width: x1 - x0, height: 2.5)
+    }
+
+    private func layoutSelectedPadLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        selectedPadStartGripRect = .null
+        selectedPadEndGripRect = .null
+
+        guard let range = selectedPadRange, session.deck.frameCount > 0, bounds.width > 1 else {
+            selectedPadContainer.isHidden = true
+            return
+        }
+
+        let scale = backingScale
+        let onePx = 1 / scale
+        let waveTop = DeckFormatting.snapPixel(Self.rulerHeight, scale: scale)
+        let waveHeight = max(bounds.height - waveTop, 1)
+        let x0 = frameToX(range.lowerBound)
+        let x1 = frameToX(range.upperBound)
+
+        if x1 < -20 || x0 > bounds.width + 20 {
+            selectedPadContainer.isHidden = true
+            return
+        }
+
+        selectedPadContainer.isHidden = false
+        let color = selectedPadColor
+        let clippedLeft = max(x0, 0)
+        let clippedRight = min(x1, bounds.width)
+        let fillW = max(clippedRight - clippedLeft, 0)
+
+        selectedPadFillLayer.backgroundColor = color.withAlphaComponent(0.09).cgColor
+        selectedPadTopBar.backgroundColor = color.withAlphaComponent(0.72).cgColor
+        selectedPadBottomBar.backgroundColor = color.withAlphaComponent(0.88).cgColor
+        selectedPadFillLayer.frame = CGRect(x: clippedLeft, y: waveTop, width: fillW, height: waveHeight)
+        selectedPadTopBar.frame = CGRect(x: clippedLeft, y: waveTop, width: fillW, height: max(onePx * 1.5, 1.5))
+        selectedPadBottomBar.frame = CGRect(x: clippedLeft, y: bounds.height - max(onePx * 2, 2), width: fillW, height: max(onePx * 2, 2))
+
+        let gripW: CGFloat = 11
+        let gripH: CGFloat = 18
+        let gripY = bounds.height - gripH - 2
+        let railW = max(onePx * 1.5, 1.5)
+
+        let showStart = x0 >= -10 && x0 <= bounds.width + 10
+        let showEnd = x1 >= -10 && x1 <= bounds.width + 10
+
+        selectedPadStartEdge.isHidden = !showStart
+        selectedPadStartGrip.isHidden = !showStart
+        if showStart {
+            let sx0 = DeckFormatting.snapPixel(min(max(x0, 0), bounds.width - railW), scale: scale)
+            let isLit = hoveredPadEdge == -1
+            selectedPadStartEdge.backgroundColor = (isLit ? NSColor(hex: 0xFFFFFF) : color).withAlphaComponent(isLit ? 1.0 : 0.92).cgColor
+            selectedPadStartEdge.frame = CGRect(x: sx0, y: waveTop, width: railW, height: waveHeight)
+
+            // Inward-facing bracket tab at bottom of start rail (always inside canvas even at frame 0).
+            let gx = min(max(sx0, 0), max(bounds.width - gripW, 0))
+            let rect = CGRect(x: gx, y: gripY, width: gripW, height: gripH)
+            selectedPadStartGripRect = rect
+            selectedPadStartGrip.frame = rect
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: 0, y: 0))
+            path.addLine(to: CGPoint(x: gripW - 3, y: 0))
+            path.addLine(to: CGPoint(x: gripW, y: gripH * 0.5))
+            path.addLine(to: CGPoint(x: gripW - 3, y: gripH))
+            path.addLine(to: CGPoint(x: 0, y: gripH))
+            path.closeSubpath()
+            selectedPadStartGrip.path = path
+            selectedPadStartGrip.fillColor = (isLit ? NSColor(hex: 0xF3EBDC) : color).cgColor
+        }
+
+        selectedPadEndEdge.isHidden = !showEnd
+        selectedPadEndGrip.isHidden = !showEnd
+        if showEnd {
+            let sx1 = DeckFormatting.snapPixel(min(max(x1 - railW, 0), bounds.width - railW), scale: scale)
+            let isLit = hoveredPadEdge == 1
+            selectedPadEndEdge.backgroundColor = (isLit ? NSColor(hex: 0xFFFFFF) : color).withAlphaComponent(isLit ? 1.0 : 0.92).cgColor
+            selectedPadEndEdge.frame = CGRect(x: sx1, y: waveTop, width: railW, height: waveHeight)
+
+            // Inward-facing bracket tab at bottom of end rail (always inside canvas even at frameCount).
+            let rawGx = sx1 + railW - gripW
+            let gx = min(max(rawGx, 0), max(bounds.width - gripW, 0))
+            let rect = CGRect(x: gx, y: gripY, width: gripW, height: gripH)
+            selectedPadEndGripRect = rect
+            selectedPadEndGrip.frame = rect
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: gripW, y: 0))
+            path.addLine(to: CGPoint(x: 3, y: 0))
+            path.addLine(to: CGPoint(x: 0, y: gripH * 0.5))
+            path.addLine(to: CGPoint(x: 3, y: gripH))
+            path.addLine(to: CGPoint(x: gripW, y: gripH))
+            path.closeSubpath()
+            selectedPadEndGrip.path = path
+            selectedPadEndGrip.fillColor = (isLit ? NSColor(hex: 0xF3EBDC) : color).cgColor
+        }
+    }
+
     // MARK: - CADisplayLink Tick (Playhead + Auto-follow + Edge Auto-scroll)
 
     private func onDisplayTick() {
@@ -603,7 +893,7 @@ final class WaveformCanvasNSView: NSView {
         updatePlayheadNow()
 
         if !needsAnimationLoop {
-            displayLink?.isPaused = true
+            displayDriver?.setRunning(false)
         }
     }
 
@@ -611,16 +901,111 @@ final class WaveformCanvasNSView: NSView {
     private var lastTickVisible: Range<Double>?
 
     private func updatePlayheadNow() {
-        let deckFrame = session.engine.status().deckFrame
+        var status = session.engine.status()
+        let deckFrame = status.deckFrame
+        let scale = backingScale
+        let onePx = 1 / scale
+        let waveTop = DeckFormatting.snapPixel(Self.rulerHeight, scale: scale)
+
+        // 1. Resolve live same-source pad playback first so pad triggers animate on the waveform.
+        var primaryPadFrame: (frame: Double, entry: TrackedPadPlayback)?
+        if session.deck.frameCount > 0, !trackedPadPlaybacks.isEmpty {
+            var alive: [TrackedPadPlayback] = []
+            alive.reserveCapacity(trackedPadPlaybacks.count)
+            withUnsafeBytes(of: &status.padPlayhead) { raw in
+                let playheads = raw.bindMemory(to: Float.self)
+                for entry in trackedPadPlaybacks {
+                    guard playheads.indices.contains(entry.pad) else { continue }
+                    let pos = playheads[entry.pad]
+                    guard pos >= 0 else { continue }
+                    let latestRange = session.deckRange(forPad: entry.pad) ?? entry.range
+                    var updated = entry
+                    updated.range = latestRange
+                    if session.project.pads.indices.contains(entry.pad) {
+                        let s = session.project.pads[entry.pad]
+                        updated.reverse = s.reverse
+                        updated.color = SK.padNSColor(s.colorIndex)
+                    }
+                    alive.append(updated)
+                    let frame = updated.range.lowerBound + (updated.range.upperBound - updated.range.lowerBound) * Double(pos)
+                    primaryPadFrame = (frame, updated)
+                }
+            }
+            trackedPadPlaybacks = alive
+        }
+
+        if let padInfo = primaryPadFrame {
+            let colorChanged = activePadHighlightColor != padInfo.entry.color
+            if activePadHighlightRange != padInfo.entry.range || colorChanged {
+                activePadHighlightRange = padInfo.entry.range
+                activePadHighlightColor = padInfo.entry.color
+                layoutActivePadSliceLayer()
+            }
+            let px = DeckFormatting.snapPixel(frameToX(padInfo.frame), scale: scale)
+            let visibleX = px >= -2 && px <= bounds.width + 2
+            if visibleX {
+                if padPlayheadLayer.isHidden || px != lastPadPlayheadX || colorChanged {
+                    lastPadPlayheadX = px
+                    let color = padInfo.entry.color
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    padPlayheadLayer.backgroundColor = color.cgColor
+                    padPlayheadLayer.shadowColor = color.cgColor
+                    padPlayheadGlow.backgroundColor = color.withAlphaComponent(0.35).cgColor
+                    padPlayheadCaret.fillColor = color.cgColor
+                    padPlayheadLayer.isHidden = false
+                    padPlayheadLayer.frame = CGRect(x: px, y: waveTop, width: max(onePx, 1.5), height: max(bounds.height - waveTop, 1))
+                    padPlayheadGlow.frame = CGRect(x: -onePx, y: 0, width: onePx * 3.5, height: padPlayheadLayer.bounds.height)
+                    let caret = CGMutablePath()
+                    caret.move(to: CGPoint(x: -5, y: -9))
+                    caret.addLine(to: CGPoint(x: 5 + onePx, y: -9))
+                    caret.addLine(to: CGPoint(x: onePx * 0.5, y: 0))
+                    caret.closeSubpath()
+                    padPlayheadCaret.path = caret
+                    CATransaction.commit()
+                }
+            } else if !padPlayheadLayer.isHidden {
+                lastPadPlayheadX = .nan
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                padPlayheadLayer.isHidden = true
+                CATransaction.commit()
+            }
+        } else {
+            if activePadHighlightRange != nil {
+                activePadHighlightRange = nil
+                layoutActivePadSliceLayer()
+            }
+            if !padPlayheadLayer.isHidden {
+                lastPadPlayheadX = .nan
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                padPlayheadLayer.isHidden = true
+                CATransaction.commit()
+            }
+        }
+
+        // 2. Deck audition playhead & slice highlight.
         guard deckFrame >= 0, session.deck.frameCount > 0 else {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            playheadLayer.isHidden = true
-            CATransaction.commit()
+            if !playheadLayer.isHidden {
+                lastDeckPlayheadX = .nan
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                playheadLayer.isHidden = true
+                CATransaction.commit()
+            }
             playheadWasInView = true
             lastTickVisible = nil
-            if soundingSliceIndex != nil {
-                soundingSliceIndex = nil
+
+            let nextPadSlice: Int? = {
+                guard let padInfo = primaryPadFrame else { return nil }
+                let slices = session.deck.slices
+                guard slices.count > 1 else { return nil }
+                let frameInt = Int(padInfo.frame)
+                return slices.firstIndex(where: { $0.contains(frameInt) })
+            }()
+            if nextPadSlice != soundingSliceIndex {
+                soundingSliceIndex = nextPadSlice
                 layoutActiveSliceLayer()
                 refreshMarkersLayer()
             }
@@ -651,27 +1036,34 @@ final class WaveformCanvasNSView: NSView {
         }
 
         // Position the playhead layer directly on whole device pixels.
-        let scale = backingScale
-        let onePx = 1 / scale
         let x = DeckFormatting.snapPixel(frameToX(deckFrame), scale: scale)
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if x >= -2 && x <= bounds.width + 2 {
-            let waveTop = DeckFormatting.snapPixel(Self.rulerHeight, scale: scale)
-            playheadLayer.isHidden = false
-            playheadLayer.frame = CGRect(x: x, y: waveTop, width: onePx, height: max(bounds.height - waveTop, 1))
-            playheadGlow.frame = CGRect(x: -onePx, y: 0, width: onePx * 3, height: playheadLayer.bounds.height)
-            let caret = CGMutablePath()
-            caret.move(to: CGPoint(x: -5, y: -9))
-            caret.addLine(to: CGPoint(x: 5 + onePx, y: -9))
-            caret.addLine(to: CGPoint(x: onePx * 0.5, y: 0))
-            caret.closeSubpath()
-            playheadCaret.path = caret
-        } else {
+        let inRange = x >= -2 && x <= bounds.width + 2
+        if inRange {
+            let playheadH = max(bounds.height - waveTop, 1)
+            if playheadLayer.isHidden || x != lastDeckPlayheadX || playheadLayer.bounds.height != playheadH {
+                lastDeckPlayheadX = x
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                playheadLayer.isHidden = false
+                playheadLayer.frame = CGRect(x: x, y: waveTop, width: onePx, height: playheadH)
+                playheadGlow.frame = CGRect(x: -onePx, y: 0, width: onePx * 3, height: playheadH)
+                if playheadCaret.path == nil {
+                    let caret = CGMutablePath()
+                    caret.move(to: CGPoint(x: -5, y: -9))
+                    caret.addLine(to: CGPoint(x: 5 + onePx, y: -9))
+                    caret.addLine(to: CGPoint(x: onePx * 0.5, y: 0))
+                    caret.closeSubpath()
+                    playheadCaret.path = caret
+                }
+                CATransaction.commit()
+            }
+        } else if !playheadLayer.isHidden {
+            lastDeckPlayheadX = .nan
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             playheadLayer.isHidden = true
+            CATransaction.commit()
         }
-        CATransaction.commit()
     }
 
     private func performEdgeAutoScroll(dt: Double) {
@@ -723,6 +1115,31 @@ final class WaveformCanvasNSView: NSView {
         return nil
     }
 
+    private func hitTestSelectedPadEdge(at point: CGPoint) -> Int {
+        guard let range = selectedPadRange, point.y >= Self.rulerHeight else { return 0 }
+        let startHit = !selectedPadStartGripRect.isNull && selectedPadStartGripRect.insetBy(dx: -5, dy: -5).contains(point)
+        let endHit = !selectedPadEndGripRect.isNull && selectedPadEndGripRect.insetBy(dx: -5, dy: -5).contains(point)
+        if startHit && endHit {
+            let midX = (selectedPadStartGripRect.midX + selectedPadEndGripRect.midX) * 0.5
+            return point.x <= midX ? -1 : 1
+        }
+        if startHit { return -1 }
+        if endHit { return 1 }
+
+        // Also allow grabbing anywhere along the selected pad's vertical start/end rails.
+        let x0 = frameToX(range.lowerBound)
+        let x1 = frameToX(range.upperBound)
+        let d0 = abs(point.x - x0)
+        let d1 = abs(point.x - x1)
+        let tol: CGFloat = 7
+        if d0 <= tol && d1 <= tol {
+            return point.x <= (x0 + x1) * 0.5 ? -1 : 1
+        }
+        if d0 <= tol { return -1 }
+        if d1 <= tol { return 1 }
+        return 0
+    }
+
     private func hitTestSelectionEdge(at point: CGPoint) -> Int {
         guard let selection, point.y >= Self.rulerHeight else { return 0 }
         let x0 = frameToX(Double(selection.lowerBound))
@@ -732,6 +1149,14 @@ final class WaveformCanvasNSView: NSView {
         if distL <= 7 && distL <= distR { return -1 }
         if distR <= 7 { return 1 }
         return 0
+    }
+
+    private func hitTestFirstSliceLine(at point: CGPoint) -> Range<Int>? {
+        guard selection == nil, point.y >= Self.rulerHeight else { return nil }
+        let slices = session.deck.slices
+        guard slices.count > 1, let first = slices.first else { return nil }
+        let x = frameToX(Double(first.lowerBound))
+        return abs(point.x - x) <= 7 ? first : nil
     }
 
     private func hitTestMarkerLine(at point: CGPoint) -> SliceMarker? {
@@ -750,10 +1175,12 @@ final class WaveformCanvasNSView: NSView {
         let prevMarker = hoveredMarkerID
         let prevStart = hoveredStartFlag
         let prevEdge = hoveredEdge
+        let prevPadEdge = hoveredPadEdge
 
         hoveredMarkerID = nil
         hoveredStartFlag = false
         hoveredEdge = 0
+        hoveredPadEdge = 0
 
         let desiredCursor: NSCursor
         if !session.deck.isReady {
@@ -761,8 +1188,14 @@ final class WaveformCanvasNSView: NSView {
         } else if let flag = hitTestFlag(at: point) {
             if let id = flag.markerID { hoveredMarkerID = id } else { hoveredStartFlag = true }
             desiredCursor = .pointingHand
+        } else if case let padEdge = hitTestSelectedPadEdge(at: point), padEdge != 0 {
+            hoveredPadEdge = padEdge
+            desiredCursor = .resizeLeftRight
         } else if case let edge = hitTestSelectionEdge(at: point), edge != 0 {
             hoveredEdge = edge
+            desiredCursor = .resizeLeftRight
+        } else if hitTestFirstSliceLine(at: point) != nil {
+            hoveredStartFlag = true
             desiredCursor = .resizeLeftRight
         } else if let marker = hitTestMarkerLine(at: point) {
             hoveredMarkerID = marker.id
@@ -783,6 +1216,9 @@ final class WaveformCanvasNSView: NSView {
         if prevEdge != hoveredEdge {
             layoutSelectionLayers()
         }
+        if prevPadEdge != hoveredPadEdge {
+            layoutSelectedPadLayer()
+        }
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -793,11 +1229,14 @@ final class WaveformCanvasNSView: NSView {
     override func mouseExited(with event: NSEvent) {
         let changedMarker = hoveredMarkerID != nil || hoveredStartFlag
         let changedEdge = hoveredEdge != 0
+        let changedPadEdge = hoveredPadEdge != 0
         hoveredMarkerID = nil
         hoveredStartFlag = false
         hoveredEdge = 0
+        hoveredPadEdge = 0
         if changedMarker { refreshMarkersLayer() }
         if changedEdge { layoutSelectionLayers() }
+        if changedPadEdge { layoutSelectedPadLayer() }
         NSCursor.arrow.set()
     }
 
@@ -805,25 +1244,38 @@ final class WaveformCanvasNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard session.deck.isReady else { return }
+        session.playbackFocus = .deck
         let point = convert(event.locationInWindow, from: nil)
         let mods = event.modifierFlags
         lastDragPoint = point
         lastDragModifiers = mods
+        dragHitHandleLimit = false
         let deck = session.deck
 
         // 1. Slice flags at top of waveform
         if let flag = hitTestFlag(at: point) {
+            let grabOffsetX = min(max(point.x - flag.lineX, 0), flag.rect.width)
             if let markerID = flag.markerID {
                 if event.clickCount == 2 {
                     deck.removeMarker(markerID)
+                    syncLocalDeckStateAndRefresh()
                     dragMode = .none
                     return
                 }
-                dragMode = .movingMarker(id: markerID, sliceRange: flag.sliceRange,
-                                         startPoint: point, didMove: false)
+                let anchorFrame = deck.markers.first(where: { $0.id == markerID })?.frame ?? flag.sliceRange?.lowerBound
+                let linked = anchorFrame.map { session.linkedPadBoundaries(atDeckFrame: $0, kind: .sliceMarker) } ?? []
+                let sliceIdx = flag.index >= 0 ? flag.index : nil
+                dragMode = .movingMarker(id: markerID, sliceIndex: sliceIdx, sliceRange: flag.sliceRange,
+                                         linked: linked, grabOffsetX: grabOffsetX, startPoint: point, didMove: false)
                 return
             } else if let sliceRange = flag.sliceRange {
-                dragMode = .startFlagClick(sliceRange: sliceRange)
+                let linked = session.linkedPadBoundaries(atDeckFrame: sliceRange.lowerBound, kind: .regionStart)
+                dragMode = .movingStartFlag(sliceRange: sliceRange,
+                                            upperLimit: sliceRange.upperBound,
+                                            linked: linked,
+                                            grabOffsetX: grabOffsetX,
+                                            startPoint: point,
+                                            didMove: false)
                 return
             }
         }
@@ -832,19 +1284,47 @@ final class WaveformCanvasNSView: NSView {
         if mods.contains(.option), point.y >= Self.rulerHeight {
             let target = snappedFrame(at: point.x, modifiers: mods)
             deck.addMarker(at: target)
+            syncLocalDeckStateAndRefresh()
             dragMode = .none
             return
+        }
+
+        // 2b. Selected pad start / end direct trim handles & rails
+        let padEdge = hitTestSelectedPadEdge(at: point)
+        if padEdge != 0, let padRange = selectedPadRange {
+            let edgeKind: SamplerSession.PadDeckEdgeDrag.Edge = padEdge == -1 ? .start : .end
+            let anchorFrame = Int((padEdge == -1 ? padRange.lowerBound : padRange.upperBound).rounded())
+            if let edgeDrag = session.beginPadDeckEdgeDrag(pad: selectedPad, edge: edgeKind, anchorDeckFrame: anchorFrame) {
+                dragMode = .draggingPadEdge(drag: edgeDrag)
+                NSCursor.resizeLeftRight.set()
+                return
+            }
         }
 
         // 3. Selection edge resize handles
         let edge = hitTestSelectionEdge(at: point)
         if edge == -1, let selection {
-            dragMode = .resizingLeft(fixedUpper: selection.upperBound)
+            let linked = session.linkedPadBoundaries(atDeckFrame: selection.lowerBound, kind: .regionStart)
+            dragMode = .resizingLeft(fixedUpper: selection.upperBound, linked: linked)
             NSCursor.resizeLeftRight.set()
             return
         }
         if edge == 1, let selection {
-            dragMode = .resizingRight(fixedLower: selection.lowerBound)
+            let linked = session.linkedPadBoundaries(atDeckFrame: selection.upperBound, kind: .regionEnd)
+            dragMode = .resizingRight(fixedLower: selection.lowerBound, linked: linked)
+            NSCursor.resizeLeftRight.set()
+            return
+        }
+
+        // 3b. First slice vertical start line when no selection box is active
+        if let firstSlice = hitTestFirstSliceLine(at: point) {
+            let linked = session.linkedPadBoundaries(atDeckFrame: firstSlice.lowerBound, kind: .regionStart)
+            dragMode = .movingStartFlag(sliceRange: firstSlice,
+                                        upperLimit: firstSlice.upperBound,
+                                        linked: linked,
+                                        grabOffsetX: 0,
+                                        startPoint: point,
+                                        didMove: false)
             NSCursor.resizeLeftRight.set()
             return
         }
@@ -853,19 +1333,26 @@ final class WaveformCanvasNSView: NSView {
         if let marker = hitTestMarkerLine(at: point) {
             if event.clickCount == 2 {
                 deck.removeMarker(marker.id)
+                syncLocalDeckStateAndRefresh()
                 dragMode = .none
                 return
             }
-            let matchingRange = flagHitBoxes.first(where: { $0.markerID == marker.id })?.sliceRange
-            dragMode = .movingMarker(id: marker.id, sliceRange: matchingRange,
-                                     startPoint: point, didMove: false)
+            let matchingBox = flagHitBoxes.first(where: { $0.markerID == marker.id })
+            let linked = session.linkedPadBoundaries(atDeckFrame: marker.frame, kind: .sliceMarker)
+            dragMode = .movingMarker(id: marker.id,
+                                     sliceIndex: matchingBox.flatMap { $0.index >= 0 ? $0.index : nil },
+                                     sliceRange: matchingBox?.sliceRange,
+                                     linked: linked,
+                                     grabOffsetX: 0, startPoint: point, didMove: false)
             NSCursor.resizeLeftRight.set()
             return
         }
 
         // 5. Ruler click sets cursor without clearing selection
         if point.y < Self.rulerHeight {
+            deck.clearAuditionFocus()
             deck.cursor = snappedFrame(at: point.x, modifiers: mods)
+            syncLocalDeckStateAndRefresh()
             dragMode = .scrubbingRuler
             return
         }
@@ -877,7 +1364,9 @@ final class WaveformCanvasNSView: NSView {
                 ? deck.slices
                 : SliceMath.ranges(in: 0..<deck.frameCount, cutAt: deck.markers.map(\.frame))
             if let hitSlice = candidateRanges.first(where: { $0.contains(rawFrame) }) {
+                deck.clearAuditionFocus()
                 deck.select(hitSlice)
+                syncLocalDeckStateAndRefresh()
                 session.deckSelectionChanged()
             }
             dragMode = .none
@@ -886,6 +1375,7 @@ final class WaveformCanvasNSView: NSView {
 
         // 7. Shift-click extends the current selection (or from cursor if nothing is selected)
         if mods.contains(.shift) {
+            deck.clearAuditionFocus()
             let target = snappedFrame(at: point.x, modifiers: mods)
             if let existing = deck.selection {
                 let anchor: Int
@@ -899,21 +1389,69 @@ final class WaveformCanvasNSView: NSView {
                 }
                 let lo = min(anchor, target), hi = max(anchor, target)
                 deck.select(lo..<hi)
+                syncLocalDeckStateAndRefresh()
                 session.deckSelectionChanged()
                 dragMode = .selecting(anchorFrame: anchor, startPoint: point, didMove: true)
             } else {
                 let anchor = min(max(deck.cursor, 0), deck.frameCount)
                 let lo = min(anchor, target), hi = max(anchor, target)
                 deck.select(lo..<hi)
+                syncLocalDeckStateAndRefresh()
                 session.deckSelectionChanged()
                 dragMode = .selecting(anchorFrame: anchor, startPoint: point, didMove: true)
             }
             return
         }
 
-        // 8. Plain click / drag on waveform: drag selects, click sets cursor
+        // 8. Plain click / drag on waveform: drag selects, plain click moves cursor without clearing selection
         let anchor = snappedFrame(at: point.x, modifiers: mods)
         dragMode = .selecting(anchorFrame: anchor, startPoint: point, didMove: false)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard session.deck.isReady else { return nil }
+        session.playbackFocus = .deck
+        let point = convert(event.locationInWindow, from: nil)
+        let deck = session.deck
+        let menu = NSMenu()
+        menu.appearance = NSAppearance(named: .darkAqua)
+
+        if point.y >= Self.rulerHeight {
+            let target = snappedFrame(at: point.x, modifiers: event.modifierFlags)
+            menu.addActionItem(title: String(localized: "在此处添加切片")) { [weak self] in
+                deck.addMarker(at: target)
+                self?.syncLocalDeckStateAndRefresh()
+            }
+        }
+        if deck.canCrop {
+            menu.addActionItem(title: String(localized: "裁剪为短采样")) {
+                Task { _ = await self.session.cropDeckToSelection() }
+            }
+        }
+        if deck.selection != nil {
+            menu.addActionItem(title: String(localized: "清除选区")) { [weak self] in
+                deck.select(nil)
+                self?.syncLocalDeckStateAndRefresh()
+            }
+        }
+        if !deck.markers.isEmpty {
+            menu.addItem(.separator())
+            menu.addActionItem(title: String(localized: "清除所有切片")) { [weak self] in
+                deck.clearMarkers()
+                self?.syncLocalDeckStateAndRefresh()
+            }
+        }
+        return menu.items.isEmpty ? nil : menu
+    }
+
+    private func syncLocalDeckStateAndRefresh() {
+        let deck = session.deck
+        selection = deck.selection
+        markers = deck.markers
+        cursorFrame = deck.cursor
+        previewedSliceIndex = deck.previewedSliceIndex
+        selectedPadRange = session.deckRange(forPad: selectedPad)
+        refreshAllLayers()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -929,52 +1467,103 @@ final class WaveformCanvasNSView: NSView {
     private func applyActiveDrag(at point: CGPoint, modifiers mods: NSEvent.ModifierFlags) {
         let deck = session.deck
         switch dragMode {
-        case .none, .startFlagClick:
+        case .none:
             break
 
         case .scrubbingRuler:
             deck.cursor = snappedFrame(at: point.x, modifiers: mods)
+            syncLocalDeckStateAndRefresh()
 
         case .selecting(let anchor, let startPoint, let didMove):
             if !didMove, abs(point.x - startPoint.x) < 3 { return }
             if !didMove {
+                deck.clearAuditionFocus()
                 dragMode = .selecting(anchorFrame: anchor, startPoint: startPoint, didMove: true)
             }
             let current = snappedFrame(at: point.x, modifiers: mods)
             let lo = min(anchor, current), hi = max(anchor, current)
             deck.select(lo..<hi)
+            syncLocalDeckStateAndRefresh()
             session.deckSelectionChanged()
 
-        case .resizingLeft(let fixedUpper):
+        case .resizingLeft(let fixedUpper, let linked):
             let current = snappedFrame(at: point.x, modifiers: mods)
             if current < fixedUpper - deck.minimumSliceFrames {
                 deck.select(current..<fixedUpper)
+                if !linked.isEmpty,
+                   session.applyDeckBoundaryMove(bindings: linked, toDeckFrame: deck.activeRegion.lowerBound,
+                                                 coalesceKey: "region.start") {
+                    dragHitHandleLimit = true
+                }
+                syncLocalDeckStateAndRefresh()
                 session.deckSelectionChanged()
             } else if current > fixedUpper + deck.minimumSliceFrames {
-                dragMode = .resizingRight(fixedLower: fixedUpper)
+                dragMode = .resizingRight(fixedLower: fixedUpper, linked: [])
                 deck.select(fixedUpper..<current)
+                syncLocalDeckStateAndRefresh()
                 session.deckSelectionChanged()
             }
 
-        case .resizingRight(let fixedLower):
+        case .resizingRight(let fixedLower, let linked):
             let current = snappedFrame(at: point.x, modifiers: mods)
             if current > fixedLower + deck.minimumSliceFrames {
                 deck.select(fixedLower..<current)
+                if !linked.isEmpty,
+                   session.applyDeckBoundaryMove(bindings: linked, toDeckFrame: deck.activeRegion.upperBound,
+                                                 coalesceKey: "region.end") {
+                    dragHitHandleLimit = true
+                }
+                syncLocalDeckStateAndRefresh()
                 session.deckSelectionChanged()
             } else if current < fixedLower - deck.minimumSliceFrames {
-                dragMode = .resizingLeft(fixedUpper: fixedLower)
+                dragMode = .resizingLeft(fixedUpper: fixedLower, linked: [])
                 deck.select(current..<fixedLower)
+                syncLocalDeckStateAndRefresh()
                 session.deckSelectionChanged()
             }
 
-        case .movingMarker(let id, let sliceRange, let startPoint, let didMove):
+        case .movingMarker(let id, let sliceIndex, let sliceRange, let linked,
+                           let grabOffsetX, let startPoint, let didMove):
             if !didMove, abs(point.x - startPoint.x) < 3 { return }
             if !didMove {
-                dragMode = .movingMarker(id: id, sliceRange: sliceRange, startPoint: startPoint, didMove: true)
+                dragMode = .movingMarker(id: id, sliceIndex: sliceIndex, sliceRange: sliceRange,
+                                         linked: linked, grabOffsetX: grabOffsetX,
+                                         startPoint: startPoint, didMove: true)
                 NSCursor.resizeLeftRight.set()
             }
-            let target = snappedFrame(at: point.x, modifiers: mods)
+            let target = snappedFrame(at: point.x - grabOffsetX, modifiers: mods)
             deck.moveMarker(id, to: target)
+            if !linked.isEmpty, let moved = deck.markers.first(where: { $0.id == id })?.frame,
+               session.applyDeckBoundaryMove(bindings: linked, toDeckFrame: moved, coalesceKey: id.uuidString) {
+                dragHitHandleLimit = true
+            }
+            syncLocalDeckStateAndRefresh()
+
+        case .movingStartFlag(let sliceRange, let upperLimit, let linked,
+                              let grabOffsetX, let startPoint, let didMove):
+            if !didMove, abs(point.x - startPoint.x) < 3 { return }
+            if !didMove {
+                dragMode = .movingStartFlag(sliceRange: sliceRange, upperLimit: upperLimit,
+                                            linked: linked, grabOffsetX: grabOffsetX,
+                                            startPoint: startPoint, didMove: true)
+                NSCursor.resizeLeftRight.set()
+            }
+            let target = snappedFrame(at: point.x - grabOffsetX, modifiers: mods)
+            deck.moveFirstSliceStart(to: target, upperLimit: upperLimit, clearSelectionAtZero: false)
+            if !linked.isEmpty,
+               session.applyDeckBoundaryMove(bindings: linked, toDeckFrame: deck.activeRegion.lowerBound,
+                                             coalesceKey: "slice.start") {
+                dragHitHandleLimit = true
+            }
+            syncLocalDeckStateAndRefresh()
+            session.deckSelectionChanged()
+
+        case .draggingPadEdge(let edgeDrag):
+            let target = snappedFrame(at: point.x, modifiers: mods)
+            if session.updatePadDeckEdgeDrag(edgeDrag, toDeckFrame: target) {
+                dragHitHandleLimit = true
+            }
+            syncLocalDeckStateAndRefresh()
         }
     }
 
@@ -985,20 +1574,35 @@ final class WaveformCanvasNSView: NSView {
 
         switch dragMode {
         case .selecting(let anchor, _, let didMove) where !didMove:
-            deck.select(nil)
+            // Keep any active selection (and Slice 1's adjusted start!) intact on plain click,
+            // while clearing remembered slice replay so Space falls back to selection / cursor.
+            deck.clearAuditionFocus()
             deck.cursor = anchor
-        case .movingMarker(_, let sliceRange, _, let didMove) where !didMove:
-            if let sliceRange {
-                session.playDeck(sliceRange)
+            syncLocalDeckStateAndRefresh()
+        case .movingMarker(_, let sliceIndex, let sliceRange, _, _, _, let didMove) where !didMove:
+            if let sliceIndex, session.previewSlice(at: sliceIndex) {
+                syncLocalDeckStateAndRefresh()
+            } else if let sliceRange {
+                deck.previewedSliceIndex = nil
+                deck.lastAuditionedRange = sliceRange
+                session.playDeck(sliceRange, loop: false)
+                syncLocalDeckStateAndRefresh()
             }
-        case .startFlagClick(let sliceRange):
-            session.playDeck(sliceRange)
+        case .movingStartFlag(_, _, _, _, _, let didMove) where !didMove:
+            if session.previewSlice(at: 0) {
+                syncLocalDeckStateAndRefresh()
+            }
         default:
             break
         }
 
+        if dragHitHandleLimit {
+            session.post(.info, String(localized: "已触及已保存采样的 3 秒缓冲边界，如需更大范围请重新发送到打击垫"))
+        }
+        dragHitHandleLimit = false
         dragMode = .none
         deck.endGesture()
+        session.endGesture()
         updateDisplayLinkActivity()
         updateHover(at: point, modifiers: mods)
     }
@@ -1010,6 +1614,7 @@ final class WaveformCanvasNSView: NSView {
             super.scrollWheel(with: event)
             return
         }
+        session.playbackFocus = .deck
         let deck = session.deck
         let point = convert(event.locationInWindow, from: nil)
         let anchorFraction = Double(min(max(point.x / bounds.width, 0), 1))

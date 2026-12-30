@@ -51,7 +51,7 @@ struct WaveformDeckView: View {
         }
         .padding(SK.inset)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .skModule()
+        .skModule(isFocused: session.playbackFocus == .deck)
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: SK.moduleRadius, style: .continuous)
@@ -63,6 +63,11 @@ struct WaveformDeckView: View {
             // Leaf observer so external `deck.visible` changes sync into the coordinator
             // without forcing header, toolbar or canvases to re-diff at 60 fps.
             VisibleSyncBridge(deck: deck, viewport: viewport)
+            ModuleFocusCatcher {
+                if session.playbackFocus != .deck {
+                    session.playbackFocus = .deck
+                }
+            }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleFileDrop(providers)
@@ -92,6 +97,10 @@ struct WaveformDeckView: View {
 
             ZStack {
                 if hasWaveform {
+                    let selectedPad = session.selectedPad
+                    let padSettings = session.project.pads[selectedPad]
+                    let selectedPadRange = session.deckRange(forPad: selectedPad)
+
                     WaveformCanvasView(
                         session: session,
                         viewport: viewport,
@@ -102,6 +111,11 @@ struct WaveformDeckView: View {
                         cursor: deck.cursor,
                         isDeckPlaying: session.isDeckPlaying,
                         isLiveChop: deck.isLiveChop,
+                        previewedSliceIndex: deck.previewedSliceIndex,
+                        selectedPad: selectedPad,
+                        selectedPadRange: selectedPadRange,
+                        selectedPadColor: SK.padNSColor(padSettings.colorIndex),
+                        deckRevealRevision: session.deckRevealRevision,
                         onDropFile: loadFile
                     )
                 }
@@ -116,12 +130,77 @@ struct WaveformDeckView: View {
 
                 if hasWaveform && deck.isLiveChop {
                     liveChopIndicator
+                } else if hasWaveform && deck.isSlicePreviewMode {
+                    slicePreviewIndicator
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if hasWaveform && !deck.isLiveChop && !deck.isSlicePreviewMode,
+                   let padRange = session.deckRange(forPad: session.selectedPad) {
+                    selectedPadIndicator(range: padRange)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: SK.wellRadius, style: .continuous))
             .skScreen()
         }
+    }
+
+    private func selectedPadIndicator(range: Range<Double>) -> some View {
+        let pad = session.selectedPad
+        let settings = session.project.pads[pad]
+        let bankName = SamplerConstants.bankNames[pad / SamplerConstants.padsPerBank]
+        let padNum = pad % SamplerConstants.padsPerBank + 1
+        let color = SK.padColor(settings.colorIndex)
+        let dur = DeckFormatting.duration((range.upperBound - range.lowerBound) / max(deck.sampleRate, 1))
+
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text("\(bankName)\(padNum) · \(session.padName(pad))")
+                .font(SK.caption)
+                .foregroundStyle(SK.ivory)
+                .lineLimit(1)
+            Text(dur)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(SK.inkSecondary)
+            Text("拖底部起止柄微调")
+                .font(.system(size: 10))
+                .foregroundStyle(SK.inkTertiary)
+            Button {
+                let span = max(range.upperBound - range.lowerBound, 60)
+                let margin = max(span * 0.22, 32)
+                viewport.setVisible((range.lowerBound - margin)..<(range.upperBound + margin), in: deck)
+            } label: {
+                Image(systemName: "viewfinder")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 18, height: 16)
+                    .background {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(color.opacity(0.16))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .strokeBorder(color.opacity(0.55), lineWidth: 0.75)
+                            }
+                    }
+            }
+            .buttonStyle(.plain)
+            .help("缩放波形台以聚焦当前打击垫切片")
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(SK.screen.opacity(0.90))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(color.opacity(0.65), lineWidth: 1)
+                }
+        }
+        .padding(.top, WaveformCanvasNSView.rulerHeight + 6)
+        .padding(.trailing, 8)
     }
 
     private var liveChopIndicator: some View {
@@ -153,6 +232,37 @@ struct WaveformDeckView: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("边听边切状态")
         .accessibilityValue(session.isDeckPlaying ? "试听中，敲击打击垫落下切片" : "已开启")
+    }
+
+    private var slicePreviewIndicator: some View {
+        VStack {
+            HStack {
+                Spacer()
+                HStack(spacing: 6) {
+                    SKLamp(isOn: true, color: SK.amber)
+                    Text("键盘试切 · Z–4 预览切片 1–16，←/→ 切换")
+                        .font(SK.caption)
+                        .foregroundStyle(SK.ivory)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(SK.screen.opacity(0.9))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(SK.amber.opacity(0.65), lineWidth: 1)
+                        }
+                }
+                .padding(.top, WaveformCanvasNSView.rulerHeight + 6)
+                .padding(.trailing, 8)
+            }
+            Spacer()
+        }
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("键盘试切模式")
+        .accessibilityValue("按 Z 到 4 直接预览切片 1 到 16")
     }
 
     // MARK: - Actions

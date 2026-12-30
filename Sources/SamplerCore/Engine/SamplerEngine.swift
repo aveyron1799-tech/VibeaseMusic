@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreAudio
 import Foundation
+import os
 import SamplerDSP
 
 public enum HitSource: UInt8, Sendable { case ui = 0, midi = 1, sequencer = 2 }
@@ -52,12 +53,25 @@ public final class SamplerEngine: @unchecked Sendable {
     public static let bufferSizes = [64, 128, 256, 512]
 
     public private(set) var isRunning = false
+    /// True when `isRunning` is true but CoreAudio HAL I/O is paused during silence to eliminate
+    /// real-time audio interrupts and restore the system buffer size. Wakes automatically on audio activity.
+    public private(set) var isStandby = false
     public private(set) var sampleRate: Double = 48_000
     /// Output latency in seconds: device + safety offset + buffer.
     public private(set) var outputLatency: TimeInterval = 0
+    /// Called (possibly from the CoreMIDI thread) when audio/control activity should wake UI pumping.
+    public var onActivity: (@Sendable () -> Void)?
     public var preferredBufferSize = 128 {
         didSet {
             guard preferredBufferSize != oldValue, isRunning, !isRebuilding else { return }
+            if isStandby {
+                standbyNeedsRebuild = true
+                let device = defaultOutputDevice()
+                if device != kAudioObjectUnknown {
+                    outputLatency = computeOutputLatency(device: device, assumedBufferSize: UInt32(preferredBufferSize))
+                }
+                return
+            }
             restoreBufferSizeIfNeeded()
             let device = defaultOutputDevice()
             guard device != kAudioObjectUnknown else { return }
@@ -68,6 +82,11 @@ public final class SamplerEngine: @unchecked Sendable {
     }
 
     let kernel: OpaquePointer
+
+    private struct RealtimeStandbyState: Sendable {
+        var isStandby = false
+        var wakeDispatched = false
+    }
 
     private let fixedFormat: AVAudioFormat
     private var audioEngine: AVAudioEngine?
@@ -84,6 +103,10 @@ public final class SamplerEngine: @unchecked Sendable {
     private var rebuildAttempts = 0
     private var rebuildWorkItem: DispatchWorkItem?
     private var configurationWorkItem: DispatchWorkItem?
+    private var standbyWorkItem: DispatchWorkItem?
+    private var standbyNeedsRebuild = false
+    private var standbyDelaySeconds: TimeInterval = 1.2
+    private let realtimeStandby = OSAllocatedUnfairLock(initialState: RealtimeStandbyState())
 
     private var retainedBuffers: [UInt64: SampleBuffer] = [:]
     private var nextToken: UInt64 = 1
@@ -95,27 +118,43 @@ public final class SamplerEngine: @unchecked Sendable {
     }
 
     deinit {
+        standbyWorkItem?.cancel()
         rebuildWorkItem?.cancel()
         configurationWorkItem?.cancel()
         teardownAudioEngine(restoreBufferSize: true)
         sd_destroy(kernel)
     }
 
+    /// True when the C++ kernel has no active voices, transport, deck readers, FX tails, or queued commands.
+    public var isKernelIdle: Bool { sd_is_idle(kernel) }
+
     /// Opens the default output device. Safe to call again after a failure or device change.
     public func start() throws {
-        if isRunning, audioEngine?.isRunning == true { return }
+        if isRunning {
+            if isStandby {
+                wakeIfNeeded()
+                return
+            }
+            if audioEngine?.isRunning == true { return }
+        }
+        cancelStandbyCheck()
         cancelRebuildRetry()
         configurationWorkItem?.cancel()
         configurationWorkItem = nil
+        isStandby = false
+        standbyNeedsRebuild = false
+        realtimeStandby.withLock { $0.isStandby = false; $0.wakeDispatched = false }
         teardownAudioEngine(restoreBufferSize: true)
         do {
             try createAndStartEngine()
             isRunning = true
             rebuildAttempts = 0
             installObservers()
+            scheduleStandbyCheck(after: standbyDelaySeconds)
         } catch {
             teardownAudioEngine(restoreBufferSize: true)
             isRunning = false
+            isStandby = false
             outputLatency = 0
             throw EngineError.outputUnavailable(Self.reason(for: error))
         }
@@ -123,6 +162,10 @@ public final class SamplerEngine: @unchecked Sendable {
 
     public func stop() {
         isRunning = false
+        isStandby = false
+        standbyNeedsRebuild = false
+        realtimeStandby.withLock { $0.isStandby = false; $0.wakeDispatched = false }
+        cancelStandbyCheck()
         cancelRebuildRetry()
         configurationWorkItem?.cancel()
         configurationWorkItem = nil
@@ -140,6 +183,98 @@ public final class SamplerEngine: @unchecked Sendable {
         outputLatency = 0
     }
 
+    /// Schedules low-power standby once the kernel has been silent for `delay` seconds.
+    public func scheduleStandbyCheck(after delay: TimeInterval? = nil) {
+        guard isRunning, !isStandby else { return }
+        if let delay { standbyDelaySeconds = max(0.15, delay) }
+        let wait = max(0.15, delay ?? standbyDelaySeconds)
+        standbyWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.standbyWorkItem = nil
+            self.attemptEnterStandby()
+        }
+        standbyWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: item)
+    }
+
+    /// Immediately enters standby if the kernel is already silent (e.g. window minimized/hidden).
+    @discardableResult
+    public func enterStandbyIfIdle() -> Bool {
+        guard isRunning, !isStandby, !isRebuilding else { return isStandby }
+        guard sd_is_idle(kernel) else { return false }
+        let s = status()
+        guard s.masterPeakL < 1e-4, s.masterPeakR < 1e-4, s.activeVoices == 0, !s.playing, s.deckFrame < 0 else {
+            return false
+        }
+        enterStandby()
+        return true
+    }
+
+    /// Resumes the CoreAudio HAL stream if currently in low-power standby.
+    public func wakeIfNeeded() {
+        cancelStandbyCheck()
+        guard isRunning, isStandby, !isRebuilding else { return }
+        isStandby = false
+        realtimeStandby.withLock { $0.isStandby = false; $0.wakeDispatched = false }
+
+        let device = defaultOutputDevice()
+        let sameDevice = device != kAudioObjectUnknown && device == currentOutputDevice
+        if !standbyNeedsRebuild, sameDevice, let engine = audioEngine {
+            applyBufferSize(to: device)
+            engine.prepare()
+            do {
+                try engine.start()
+                outputLatency = computeOutputLatency(device: device)
+                return
+            } catch {
+                // Fall through to full rebuild if HAL invalidated the paused graph.
+            }
+        }
+        standbyNeedsRebuild = false
+        isRebuilding = true
+        teardownAudioEngine(restoreBufferSize: false)
+        do {
+            try createAndStartEngine()
+            rebuildAttempts = 0
+            isRebuilding = false
+            installObservers()
+        } catch {
+            isRebuilding = false
+            outputLatency = 0
+            scheduleRebuildRetry()
+        }
+    }
+
+    private func attemptEnterStandby() {
+        guard isRunning, !isStandby, !isRebuilding else { return }
+        if enterStandbyIfIdle() { return }
+        // Still ringing out or playing; re-check lightly once a second until idle.
+        scheduleStandbyCheck(after: 1.0)
+    }
+
+    private func enterStandby() {
+        cancelStandbyCheck()
+        configurationWorkItem?.cancel()
+        configurationWorkItem = nil
+        isStandby = true
+        realtimeStandby.withLock { $0.isStandby = true; $0.wakeDispatched = false }
+        audioEngine?.pause()
+        restoreBufferSizeIfNeeded()
+        // Drain any commands that raced with pausing so the kernel stays completely synchronized.
+        sd_process_commands(kernel)
+    }
+
+    private func cancelStandbyCheck() {
+        standbyWorkItem?.cancel()
+        standbyWorkItem = nil
+    }
+
+    private func drainStandbyCommandsIfNeeded() {
+        guard isStandby else { return }
+        sd_process_commands(kernel)
+    }
+
     /// Lock-free. Any thread. Cheap enough to call once per display frame.
     public func status() -> SDStatus {
         var status = SDStatus()
@@ -149,6 +284,7 @@ public final class SamplerEngine: @unchecked Sendable {
 
     /// Hits since the last call, in order. Also returns retired sample memory to ARC.
     public func drainHits() -> [PadHit] {
+        drainStandbyCommandsIfNeeded()
         pollReleasedTokens()
         return pollKernelHits()
     }
@@ -159,6 +295,8 @@ public final class SamplerEngine: @unchecked Sendable {
         guard (0..<SamplerConstants.padCount).contains(pad) else { return }
         guard let buffer, buffer.frameCount > 0 else {
             sd_set_pad_buffer(kernel, UInt32(pad), nil, nil, 0, 0, 0)
+            drainStandbyCommandsIfNeeded()
+            onActivity?()
             return
         }
         let token = nextToken
@@ -166,12 +304,15 @@ public final class SamplerEngine: @unchecked Sendable {
         retainedBuffers[token] = buffer
         sd_set_pad_buffer(kernel, UInt32(pad), buffer.left, buffer.right,
                           UInt32(buffer.frameCount), buffer.sampleRate, token)
+        drainStandbyCommandsIfNeeded()
+        onActivity?()
     }
 
     public func setParams(_ params: SDPadParams, pad: Int) {
         guard (0..<SamplerConstants.padCount).contains(pad) else { return }
         var value = params
         sd_set_pad_params(kernel, UInt32(pad), &value)
+        drainStandbyCommandsIfNeeded()
     }
 
     // MARK: Performance (`source: .midi` may be called from the CoreMIDI thread)
@@ -179,11 +320,33 @@ public final class SamplerEngine: @unchecked Sendable {
     public func trigger(pad: Int, velocity: Double, semitones: Double = 0, source: HitSource) {
         guard (0..<SamplerConstants.padCount).contains(pad) else { return }
         sd_trigger(kernel, UInt32(source.rawValue), UInt32(pad), Float(velocity), Float(semitones))
+        if source == .midi {
+            let needsWake = realtimeStandby.withLock { state -> Bool in
+                guard state.isStandby, !state.wakeDispatched else { return false }
+                state.wakeDispatched = true
+                return true
+            }
+            if needsWake {
+                DispatchQueue.main.async { [weak self] in
+                    self?.wakeIfNeeded()
+                    self?.scheduleStandbyCheck()
+                }
+            }
+            onActivity?()
+        } else {
+            wakeIfNeeded()
+            scheduleStandbyCheck()
+            onActivity?()
+        }
     }
 
     public func release(pad: Int, semitones: Double = 0, source: HitSource) {
         guard (0..<SamplerConstants.padCount).contains(pad) else { return }
         sd_release_pad(kernel, UInt32(source.rawValue), UInt32(pad), Float(semitones))
+        if source != .midi {
+            drainStandbyCommandsIfNeeded()
+        }
+        onActivity?()
     }
 
     public func setBend(semitones: Double) {
@@ -192,6 +355,8 @@ public final class SamplerEngine: @unchecked Sendable {
 
     public func allNotesOff() {
         sd_all_notes_off(kernel)
+        drainStandbyCommandsIfNeeded()
+        scheduleStandbyCheck()
     }
 
     // MARK: Sequencer
@@ -201,6 +366,7 @@ public final class SamplerEngine: @unchecked Sendable {
         guard (0..<SamplerConstants.maxPatterns).contains(slot) else { return }
         guard let pattern else {
             sd_set_pattern(kernel, UInt32(slot), nil, 0, 0)
+            drainStandbyCommandsIfNeeded()
             return
         }
         let length = UInt32(max(pattern.lengthTicks, 1))
@@ -212,6 +378,7 @@ public final class SamplerEngine: @unchecked Sendable {
                 sd_set_pattern(kernel, UInt32(slot), buffer.baseAddress, UInt32(buffer.count), length)
             }
         }
+        drainStandbyCommandsIfNeeded()
     }
 
     public func setSections(_ sections: [SDSection]) {
@@ -222,49 +389,64 @@ public final class SamplerEngine: @unchecked Sendable {
                 sd_set_sections(kernel, buffer.baseAddress, UInt32(buffer.count))
             }
         }
+        drainStandbyCommandsIfNeeded()
     }
 
     public func setSongMode(_ enabled: Bool) {
         sd_set_mode(kernel, Int32(enabled ? SD_MODE_SONG : SD_MODE_PATTERN))
+        drainStandbyCommandsIfNeeded()
     }
 
     public func selectPattern(slot: Int, immediately: Bool) {
         guard (0..<SamplerConstants.maxPatterns).contains(slot) else { return }
         sd_select_pattern(kernel, UInt32(slot), immediately)
+        drainStandbyCommandsIfNeeded()
+        onActivity?()
     }
 
     public func setTempo(_ bpm: Double) {
         sd_set_tempo(kernel, bpm)
+        drainStandbyCommandsIfNeeded()
     }
 
     public func setSwing(_ amount: Double) {
         sd_set_swing(kernel, Float(amount))
+        drainStandbyCommandsIfNeeded()
     }
 
     public func setMetronome(_ enabled: Bool, gain: Double = 0.5) {
         sd_set_metronome(kernel, enabled, Float(gain))
+        drainStandbyCommandsIfNeeded()
     }
 
     public func play(countInBeats: Int = 0) {
         sd_play(kernel, UInt32(max(0, min(16, countInBeats))))
+        wakeIfNeeded()
+        onActivity?()
     }
 
     public func stopTransport() {
         sd_stop(kernel)
+        drainStandbyCommandsIfNeeded()
+        scheduleStandbyCheck()
+        onActivity?()
     }
 
     public func locate(tick: Double) {
         sd_locate(kernel, tick)
+        drainStandbyCommandsIfNeeded()
     }
 
     public func locate(section: Int) {
         guard section >= 0 else { return }
         sd_locate_section(kernel, UInt32(section))
+        drainStandbyCommandsIfNeeded()
     }
 
     public func setMaster(_ params: SDMasterParams) {
         var value = params
         sd_set_master(kernel, &value)
+        drainStandbyCommandsIfNeeded()
     }
 
     // MARK: Source deck
@@ -272,6 +454,8 @@ public final class SamplerEngine: @unchecked Sendable {
     public func setDeckBuffer(_ buffer: SampleBuffer?) {
         guard let buffer, buffer.frameCount > 0 else {
             sd_deck_set_buffer(kernel, nil, nil, 0, 0, 0)
+            drainStandbyCommandsIfNeeded()
+            onActivity?()
             return
         }
         let token = nextToken
@@ -279,18 +463,31 @@ public final class SamplerEngine: @unchecked Sendable {
         retainedBuffers[token] = buffer
         sd_deck_set_buffer(kernel, buffer.left, buffer.right, UInt32(buffer.frameCount),
                            buffer.sampleRate, token)
+        drainStandbyCommandsIfNeeded()
+        onActivity?()
     }
 
     public func playDeck(_ range: Range<Int>, loop: Bool) {
         sd_deck_play(kernel, Double(range.lowerBound), Double(range.upperBound), loop)
+        wakeIfNeeded()
+        onActivity?()
     }
 
     public func setDeckRange(_ range: Range<Int>, loop: Bool) {
         sd_deck_set_range(kernel, Double(range.lowerBound), Double(range.upperBound), loop)
+        drainStandbyCommandsIfNeeded()
     }
 
     public func stopDeck() {
         sd_deck_stop(kernel)
+        drainStandbyCommandsIfNeeded()
+        scheduleStandbyCheck()
+        onActivity?()
+    }
+
+    public func setDeckPitch(semitones: Double) {
+        sd_deck_set_pitch(kernel, Float(semitones))
+        drainStandbyCommandsIfNeeded()
     }
 
     // MARK: Kernel output
@@ -386,8 +583,8 @@ public final class SamplerEngine: @unchecked Sendable {
                 isSilence.pointee = true
                 return noErr
             }
-            renderKernelBlocks(rawKernel, left: left, right: right, frames: frameCount)
-            isSilence.pointee = false
+            let active = renderKernelBlocks(rawKernel, left: left, right: right, frames: frameCount)
+            isSilence.pointee = ObjCBool(!active)
             return noErr
         }
 
@@ -459,10 +656,14 @@ public final class SamplerEngine: @unchecked Sendable {
 
     private func handleConfigurationChange() {
         guard isRunning, !isRebuilding, configurationWorkItem == nil else { return }
+        if isStandby {
+            standbyNeedsRebuild = true
+            return
+        }
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.configurationWorkItem = nil
-            guard self.isRunning, !self.isRebuilding else { return }
+            guard self.isRunning, !self.isRebuilding, !self.isStandby else { return }
             self.rebuildAudioEngine()
         }
         configurationWorkItem = item
@@ -572,7 +773,7 @@ public final class SamplerEngine: @unchecked Sendable {
             saved.device, &address, 0, nil, UInt32(MemoryLayout<UInt32>.size), &value)
     }
 
-    private func computeOutputLatency(device: AudioDeviceID) -> TimeInterval {
+    private func computeOutputLatency(device: AudioDeviceID, assumedBufferSize: UInt32? = nil) -> TimeInterval {
         guard device != kAudioObjectUnknown, device != 0 else { return 0 }
         let rate = deviceNominalSampleRate(device)
         guard rate > 0 else { return 0 }
@@ -580,8 +781,8 @@ public final class SamplerEngine: @unchecked Sendable {
                                    scope: kAudioObjectPropertyScopeOutput)
         let safety = deviceUInt32(device, kAudioDevicePropertySafetyOffset,
                                   scope: kAudioObjectPropertyScopeOutput)
-        let buffer = deviceUInt32(device, kAudioDevicePropertyBufferFrameSize,
-                                  scope: kAudioObjectPropertyScopeGlobal)
+        let buffer = assumedBufferSize ?? deviceUInt32(device, kAudioDevicePropertyBufferFrameSize,
+                                                       scope: kAudioObjectPropertyScopeGlobal)
         return (Double(latency) + Double(safety) + Double(buffer)) / rate
     }
 
@@ -619,14 +820,19 @@ public final class SamplerEngine: @unchecked Sendable {
 }
 
 @inline(__always)
+@discardableResult
 func renderKernelBlocks(_ kernel: OpaquePointer, left: UnsafeMutablePointer<Float>,
-                        right: UnsafeMutablePointer<Float>, frames: UInt32) {
+                        right: UnsafeMutablePointer<Float>, frames: UInt32) -> Bool {
     var offset: UInt32 = 0
+    var active = false
     while offset < frames {
         let chunk = min(frames - offset, 4096)
-        sd_render(kernel, left + Int(offset), right + Int(offset), chunk)
+        if sd_render_block(kernel, left + Int(offset), right + Int(offset), chunk) {
+            active = true
+        }
         offset += chunk
     }
+    return active
 }
 
 /// Conversions between the document model and kernel structs, shared by live playback and

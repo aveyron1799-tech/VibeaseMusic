@@ -227,8 +227,14 @@ struct ImmersiveScrubber: View {
     @Environment(PlayerService.self) private var player
     @State private var isDragging = false
     @State private var dragProgress: Double = 0
+    @State private var isWindowVisible = true
+    @State private var frozenProgress: Double = 0
+    @State private var progressToken: UUID?
 
-    private var position: Double { isDragging ? dragProgress : player.progress }
+    private var position: Double {
+        if isDragging { return dragProgress }
+        return isWindowVisible ? player.progress : frozenProgress
+    }
 
     var body: some View {
         VStack(spacing: 4) {
@@ -259,7 +265,32 @@ struct ImmersiveScrubber: View {
             .font(.system(size: 11, weight: .medium).monospacedDigit())
             .foregroundStyle(.white.opacity(0.62))
         }
-        .onDisappear { if isDragging { endDrag() } }
+        .onWindowVisibilityChange { visible in
+            isWindowVisible = visible
+        }
+        .onAppear { syncObservation() }
+        .onChange(of: isWindowVisible) { syncObservation() }
+        .onDisappear {
+            if let token = progressToken {
+                player.endProgressObservation(token)
+                progressToken = nil
+            }
+            if isDragging { endDrag() }
+        }
+    }
+
+    private func syncObservation() {
+        if isWindowVisible {
+            if progressToken == nil {
+                progressToken = player.beginProgressObservation()
+            }
+        } else {
+            frozenProgress = player.currentPlaybackTime
+            if let token = progressToken {
+                player.endProgressObservation(token)
+                progressToken = nil
+            }
+        }
     }
 
     private func endDrag() {

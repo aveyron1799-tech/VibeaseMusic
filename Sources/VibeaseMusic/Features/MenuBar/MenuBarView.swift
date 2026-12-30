@@ -183,6 +183,8 @@ struct MenuBarBeamedNotesIcon: View {
 // MARK: - Menu Bar Player View (Pure Clear Liquid Glass + Clean Hero Artwork)
 
 struct MenuBarPlayerView: View {
+    var isPanelVisible: Bool = true
+
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
     @Environment(SettingsManager.self) private var settings
@@ -258,7 +260,7 @@ struct MenuBarPlayerView: View {
             trackIdentityRow(track: track)
                 .padding(.top, 1)
 
-            MenuBarPlumpScrubber()
+            MenuBarPlumpScrubber(isActive: isPanelVisible)
 
             playbackControlsSection
 
@@ -327,7 +329,8 @@ struct MenuBarPlayerView: View {
             VStack(alignment: .leading, spacing: 2.5) {
                 ClassicMarqueeText(
                     text: track.name,
-                    font: .system(size: 16.5, weight: .semibold)
+                    font: .system(size: 16.5, weight: .semibold),
+                    isActive: isPanelVisible
                 )
                 .foregroundStyle(.white.opacity(0.96))
                 .shadow(color: .black.opacity(0.28), radius: 4, y: 1)
@@ -656,14 +659,19 @@ private struct MenuBarGlassHeartButton: View {
 // MARK: - Plump Reference-Grade Scrubber (5.5pt Track + 12.5pt Glowing White Dot)
 
 private struct MenuBarPlumpScrubber: View {
+    var isActive: Bool = true
+
     @Environment(PlayerService.self) private var player
 
     @State private var isHovering = false
     @State private var isDragging = false
     @State private var dragProgress: Double = 0
+    @State private var frozenProgress: Double = 0
+    @State private var progressToken: UUID?
 
     private var currentValue: Double {
-        isDragging ? dragProgress : player.progress
+        if isDragging { return dragProgress }
+        return isActive ? player.progress : frozenProgress
     }
 
     private var fraction: Double {
@@ -750,10 +758,30 @@ private struct MenuBarPlumpScrubber: View {
             }
             .frame(height: 15)
         }
+        .onAppear { syncObservation() }
+        .onChange(of: isActive) { syncObservation() }
         .onDisappear {
+            if let token = progressToken {
+                player.endProgressObservation(token)
+                progressToken = nil
+            }
             if isDragging {
                 isDragging = false
                 player.isScrubbing = false
+            }
+        }
+    }
+
+    private func syncObservation() {
+        if isActive {
+            if progressToken == nil {
+                progressToken = player.beginProgressObservation()
+            }
+        } else {
+            frozenProgress = player.currentPlaybackTime
+            if let token = progressToken {
+                player.endProgressObservation(token)
+                progressToken = nil
             }
         }
     }

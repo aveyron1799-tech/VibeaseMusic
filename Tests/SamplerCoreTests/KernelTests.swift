@@ -1991,4 +1991,63 @@ struct KernelTests {
         }
         #expect(returned.contains(100))
     }
+
+    @Test func idleFastPathAndFxSleepReturnToSilence() {
+        let harness = KernelHarness()
+        #expect(sd_is_idle(harness.engine))
+
+        var l = [Float](repeating: 1, count: 128)
+        var r = [Float](repeating: 1, count: 128)
+        let silentInitial = l.withUnsafeMutableBufferPointer { lp in
+            r.withUnsafeMutableBufferPointer { rp in
+                sd_render_block(harness.engine, lp.baseAddress, rp.baseAddress, 128)
+            }
+        }
+        #expect(!silentInitial)
+        #expect(l.allSatisfy { $0 == 0 } && r.allSatisfy { $0 == 0 })
+        #expect(sd_is_idle(harness.engine))
+
+        // Trigger a short impulse with reverb + delay sends, verify active -> decays back to idle.
+        harness.setPadBuffer(0, TestAudio.impulse(frameCount: 256, amplitude: 0.5), token: 77)
+        harness.setParams(0, makePad(delaySend: 0.25, reverbSend: 0.25))
+        harness.setMaster(makeMaster(gain: 1, delayBeats: 0.25, delayFeedback: 0.15,
+                                     reverbSize: 0.2, reverbDamping: 0.8, limiter: true))
+        harness.trigger(0, velocity: 1)
+
+        // Limiter has a 5 ms (240-sample) lookahead, so audio emerges within the first 3 blocks.
+        var sawActiveOutput = false
+        for blockIdx in 0..<3 {
+            let blockActive = l.withUnsafeMutableBufferPointer { lp in
+                r.withUnsafeMutableBufferPointer { rp in
+                    sd_render_block(harness.engine, lp.baseAddress, rp.baseAddress, 128)
+                }
+            }
+            if blockActive { sawActiveOutput = true }
+            if blockIdx == 0 {
+                #expect(!sd_is_idle(harness.engine))
+            }
+        }
+        #expect(sawActiveOutput)
+
+        // Render enough silence for delay + reverb + limiter tails to decay and clear.
+        for _ in 0..<2500 {
+            _ = l.withUnsafeMutableBufferPointer { lp in
+                r.withUnsafeMutableBufferPointer { rp in
+                    sd_render_block(harness.engine, lp.baseAddress, rp.baseAddress, 128)
+                }
+            }
+        }
+        #expect(sd_is_idle(harness.engine))
+        let backToSilent = l.withUnsafeMutableBufferPointer { lp in
+            r.withUnsafeMutableBufferPointer { rp in
+                sd_render_block(harness.engine, lp.baseAddress, rp.baseAddress, 128)
+            }
+        }
+        #expect(!backToSilent)
+
+        // Verify sd_process_commands releases buffer tokens while audio stream is suspended.
+        harness.setPadBuffer(0, nil)
+        sd_process_commands(harness.engine)
+        #expect(harness.tokens().contains(77))
+    }
 }

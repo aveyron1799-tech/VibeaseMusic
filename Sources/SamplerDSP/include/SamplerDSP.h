@@ -121,6 +121,13 @@ void sd_destroy(SDEngine *engine);
 
 // outL / outR are overwritten.
 void sd_render(SDEngine *engine, float *outL, float *outR, uint32_t frames);
+// Renders into outL / outR and returns true when non-silent audio was produced (false = pure silence).
+bool sd_render_block(SDEngine *engine, float *outL, float *outR, uint32_t frames);
+// Processes queued control/MIDI commands and flushes released tokens while the audio stream is suspended.
+// Caller must ensure sd_render/sd_render_block is not running concurrently.
+void sd_process_commands(SDEngine *engine);
+// Lock-free hint: true when no voices, transport, deck readers, FX tails, or queued commands are active.
+bool sd_is_idle(const SDEngine *engine);
 void sd_get_status(SDEngine *engine, SDStatus *out);
 
 // Samples. right may equal left for mono. Passing NULL left detaches the pad.
@@ -160,6 +167,7 @@ void sd_deck_play(SDEngine *engine, double fromFrame, double toFrame, bool loop)
 void sd_deck_set_range(SDEngine *engine, double fromFrame, double toFrame, bool loop);
 void sd_deck_stop(SDEngine *engine);
 void sd_deck_set_gain(SDEngine *engine, float gain);
+void sd_deck_set_pitch(SDEngine *engine, float semitones);
 
 #ifdef __cplusplus
 }

@@ -95,6 +95,9 @@ enum DemoData {
         for index in 0..<8 {
             project.pads[index].assetID = kit[index].id
             project.pads[index].endFrame = kit[index].endFrame
+            if index == 4 || index == 5 {
+                project.pads[index].chokeGroup = 1
+            }
         }
         if let loop {
             for (offset, range) in loop.sliceRanges.prefix(6).enumerated() {
@@ -102,6 +105,7 @@ enum DemoData {
                 project.pads[8 + offset].label = "\(loop.name) \(offset + 1)"
                 project.pads[8 + offset].startFrame = range.lowerBound
                 project.pads[8 + offset].endFrame = range.upperBound
+                project.pads[8 + offset].chokeGroup = 2
             }
         }
         func hits(_ pad: Int, _ steps: [Int], _ velocity: Double = 0.8, bars: Int = 1) -> [NoteEvent] {

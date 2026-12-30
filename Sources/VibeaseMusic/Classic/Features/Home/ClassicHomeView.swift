@@ -306,7 +306,8 @@ struct ClassicHomeView: View {
                             title: "登录网易云音乐",
                             subtitle: "解锁每日推荐、私人漫游与心动模式",
                             icon: "person.crop.circle.badge.checkmark",
-                            gradient: [ClassicTheme.accentDeep, ClassicTheme.accent]
+                            gradient: [Color(red: 0.32, green: 0.36, blue: 0.44),
+                                       Color(red: 0.50, green: 0.55, blue: 0.64)]
                         )
                     }
                     .buttonStyle(.plain)

@@ -32,6 +32,11 @@ public struct MusicalKey: Codable, Hashable, Sendable {
 
     public var camelot: String { "\(camelotNumber)\(isMinor ? "A" : "B")" }
 
+    /// Returns this key transposed by `semitones` (wrapping cleanly across 12 pitch classes).
+    public func transposed(by semitones: Int) -> MusicalKey {
+        MusicalKey(tonic: tonic + semitones, isMinor: isMinor)
+    }
+
     /// Same key, relative key, or one step around the Camelot wheel.
     public func isCompatible(with other: MusicalKey) -> Bool {
         let distance = abs(camelotNumber - other.camelotNumber)

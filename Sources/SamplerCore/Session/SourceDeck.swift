@@ -28,6 +28,10 @@ public final class SourceDeck {
     public internal(set) var key: KeyEstimate?
     /// Set when the bench is editing a stored sample instead of a song.
     public internal(set) var editingAssetID: UUID?
+    /// Cumulative offset (seconds) removed from the start of the original source via cropping.
+    public internal(set) var cropOffsetSeconds: TimeInterval = 0
+    /// Real-time varispeed pitch shift applied to deck auditioning (-24...24 st) and inherited by pads when sent.
+    public internal(set) var pitchSemitones: Double = 0
 
     /// Frames on screen.
     public var visible: Range<Double> = 0..<1
@@ -38,20 +42,178 @@ public final class SourceDeck {
     public var snap: SnapMode = .transient
     public var isLooping = true
     /// While on, hitting a pad during audition drops a marker at the playhead.
-    public var isLiveChop = false
+    public var isLiveChop = false {
+        didSet { if isLiveChop { isSlicePreviewMode = false } }
+    }
+    /// While on, pad keys (Z–4) preview slices 1–16 directly from the waveform deck.
+    public var isSlicePreviewMode = false {
+        didSet { if isSlicePreviewMode { isLiveChop = false } }
+    }
+    /// Most recently previewed / active slice index (0-based) for ← / → stepping and Space replay.
+    public var previewedSliceIndex: Int?
+    /// Explicit audition range remembered when a custom pad region is played on the deck.
+    public var lastAuditionedRange: Range<Int>?
 
-    @ObservationIgnored private var history: [(Range<Int>?, [SliceMarker])] = []
-    @ObservationIgnored private var future: [(Range<Int>?, [SliceMarker])] = []
+    struct Snapshot {
+        var selection: Range<Int>?
+        var markers: [SliceMarker]
+        var buffer: SampleBuffer?
+        var waveform: WaveformPyramid?
+        var onsets: [Onset]
+        var tempo: TempoEstimate?
+        var editingAssetID: UUID?
+        var cropOffsetSeconds: TimeInterval
+        var pitchSemitones: Double
+    }
+
+    /// Complete restorable state of a deck source so the user can bounce between pads and
+    /// historical songs without losing slices, selection, zoom viewport or undo history.
+    struct WorkspaceState {
+        var key: String
+        var source: SourceInfo
+        var artworkData: Data?
+        var buffer: SampleBuffer
+        var waveform: WaveformPyramid
+        var onsets: [Onset]
+        var tempo: TempoEstimate?
+        var keyEstimate: KeyEstimate?
+        var editingAssetID: UUID?
+        var cropOffsetSeconds: TimeInterval
+        var pitchSemitones: Double
+        var visible: Range<Double>
+        var selection: Range<Int>?
+        var markers: [SliceMarker]
+        var cursor: Int
+        var snap: SnapMode
+        var isLooping: Bool
+        var previewedSliceIndex: Int?
+        var lastAuditionedRange: Range<Int>?
+        var history: [Snapshot]
+        var future: [Snapshot]
+        var lastUsedAt: Date
+
+        var sliceCount: Int {
+            let region = selection ?? 0..<buffer.frameCount
+            return SliceMath.ranges(in: region, cutAt: markers.map(\.frame)).count
+        }
+    }
+
+    /// Stable identity key for the audio source currently loaded on the deck.
+    public var workspaceKey: String? {
+        if let id = editingAssetID {
+            return "asset:\(id.uuidString)"
+        }
+        guard let source else { return nil }
+        if source.kind == .recorded {
+            let ms = Int(((buffer?.duration ?? source.duration) * 1000).rounded())
+            return "take:\(source.title):\(ms)"
+        }
+        return "source:\(source.sleeveKey)"
+    }
+
+    func captureWorkspace() -> WorkspaceState? {
+        guard isReady, let source, let buffer, let waveform, let key = workspaceKey else { return nil }
+        return WorkspaceState(
+            key: key,
+            source: source,
+            artworkData: artworkData,
+            buffer: buffer,
+            waveform: waveform,
+            onsets: onsets,
+            tempo: tempo,
+            keyEstimate: keyEstimateValue,
+            editingAssetID: editingAssetID,
+            cropOffsetSeconds: cropOffsetSeconds,
+            pitchSemitones: pitchSemitones,
+            visible: visible,
+            selection: selection,
+            markers: markers,
+            cursor: cursor,
+            snap: snap,
+            isLooping: isLooping,
+            previewedSliceIndex: previewedSliceIndex,
+            lastAuditionedRange: lastAuditionedRange,
+            history: history,
+            future: future,
+            lastUsedAt: Date()
+        )
+    }
+
+    private var keyEstimateValue: KeyEstimate? { key }
+
+    func restoreWorkspace(_ state: WorkspaceState) {
+        source = state.source
+        artworkData = state.artworkData
+        buffer = state.buffer
+        waveform = state.waveform
+        waveformRevision += 1
+        onsets = state.onsets
+        tempo = state.tempo
+        key = state.keyEstimate
+        editingAssetID = state.editingAssetID
+        cropOffsetSeconds = state.cropOffsetSeconds
+        pitchSemitones = state.pitchSemitones
+        selection = state.selection
+        markers = state.markers
+        cursor = min(max(state.cursor, 0), state.buffer.frameCount)
+        snap = state.snap
+        isLooping = state.isLooping
+        isLiveChop = false
+        isSlicePreviewMode = false
+        previewedSliceIndex = state.previewedSliceIndex
+        lastAuditionedRange = state.lastAuditionedRange
+        history = state.history
+        future = state.future
+        canUndo = !history.isEmpty
+        canRedo = !future.isEmpty
+        lastEdit = nil
+        visible = state.visible
+        phase = .ready
+        onAudioChanged?(state.buffer)
+        onPitchChanged?(pitchSemitones)
+    }
+
+    @ObservationIgnored private var history: [Snapshot] = []
+    @ObservationIgnored private var future: [Snapshot] = []
     @ObservationIgnored private var lastEdit: (key: String, at: Date)?
     public private(set) var canUndo = false
     public private(set) var canRedo = false
     @ObservationIgnored var onNewEdit: (() -> Void)?
+    @ObservationIgnored var onAudioChanged: ((SampleBuffer?) -> Void)?
+    @ObservationIgnored var onPitchChanged: ((Double) -> Void)?
 
     public init() {}
+
+    /// Musical key adjusted by the current deck pitch shift.
+    public var transposedKey: KeyEstimate? {
+        guard let key else { return nil }
+        let shift = Int(pitchSemitones.rounded())
+        guard shift != 0 else { return key }
+        return KeyEstimate(key: key.key.transposed(by: shift), confidence: key.confidence)
+    }
+
+    /// Effective audition BPM taking the current varispeed pitch shift into account.
+    public var effectiveBPM: Double? {
+        guard let bpm = tempo?.bpm, bpm > 0 else { return nil }
+        return pitchSemitones == 0 ? bpm : bpm * pow(2.0, pitchSemitones / 12.0)
+    }
+
+    public func setPitch(_ semitones: Double, recordUndo: Bool = true) {
+        let clamped = min(max((semitones * 100).rounded() / 100, -24.0), 24.0)
+        let normalized = abs(clamped) < 0.005 ? 0.0 : clamped
+        guard abs(normalized - pitchSemitones) > 1e-6 else { return }
+        if recordUndo { record("deck.pitch") }
+        pitchSemitones = normalized
+        onPitchChanged?(normalized)
+    }
 
     public var frameCount: Int { buffer?.frameCount ?? 0 }
     public var sampleRate: Double { buffer?.sampleRate ?? 44_100 }
     public var isReady: Bool { phase == .ready && buffer != nil }
+    public var canCrop: Bool {
+        guard isReady, let selection else { return false }
+        return selection.count >= minimumSliceFrames && selection != 0..<frameCount
+    }
 
     /// The selection, or the whole source when nothing is selected.
     public var activeRegion: Range<Int> { selection ?? 0..<frameCount }
@@ -85,6 +247,45 @@ public final class SourceDeck {
 
     // MARK: Editing
 
+    private func captureSnapshot() -> Snapshot {
+        Snapshot(
+            selection: selection,
+            markers: markers,
+            buffer: buffer,
+            waveform: waveform,
+            onsets: onsets,
+            tempo: tempo,
+            editingAssetID: editingAssetID,
+            cropOffsetSeconds: cropOffsetSeconds,
+            pitchSemitones: pitchSemitones
+        )
+    }
+
+    private func restore(_ snapshot: Snapshot) {
+        let bufferChanged = buffer !== snapshot.buffer
+        let pitchChanged = abs(pitchSemitones - snapshot.pitchSemitones) > 1e-6
+        selection = snapshot.selection
+        markers = snapshot.markers
+        buffer = snapshot.buffer
+        waveform = snapshot.waveform
+        onsets = snapshot.onsets
+        tempo = snapshot.tempo
+        editingAssetID = snapshot.editingAssetID
+        cropOffsetSeconds = snapshot.cropOffsetSeconds
+        pitchSemitones = snapshot.pitchSemitones
+        cursor = min(max(selection?.lowerBound ?? cursor, 0), frameCount)
+        previewedSliceIndex = nil
+        lastAuditionedRange = nil
+        if bufferChanged {
+            waveformRevision += 1
+            visible = 0..<Double(max(frameCount, 1))
+            onAudioChanged?(buffer)
+        }
+        if pitchChanged || bufferChanged {
+            onPitchChanged?(pitchSemitones)
+        }
+    }
+
     private func record(_ key: String) {
         let now = Date()
         if let lastEdit, lastEdit.key == key, now.timeIntervalSince(lastEdit.at) < 0.8 {
@@ -92,7 +293,7 @@ public final class SourceDeck {
             return
         }
         lastEdit = (key, now)
-        history.append((selection, markers))
+        history.append(captureSnapshot())
         if history.count > 200 { history.removeFirst() }
         future.removeAll()
         canUndo = true
@@ -102,8 +303,8 @@ public final class SourceDeck {
 
     public func undo() {
         guard let previous = history.popLast() else { return }
-        future.append((selection, markers))
-        (selection, markers) = previous
+        future.append(captureSnapshot())
+        restore(previous)
         lastEdit = nil
         canUndo = !history.isEmpty
         canRedo = true
@@ -111,11 +312,17 @@ public final class SourceDeck {
 
     public func redo() {
         guard let next = future.popLast() else { return }
-        history.append((selection, markers))
-        (selection, markers) = next
+        history.append(captureSnapshot())
+        restore(next)
         lastEdit = nil
         canUndo = true
         canRedo = !future.isEmpty
+    }
+
+    /// Clears any remembered slice audition focus so Space falls back to selection / cursor.
+    public func clearAuditionFocus() {
+        previewedSliceIndex = nil
+        lastAuditionedRange = nil
     }
 
     /// Frames are used as given; callers snap while dragging.
@@ -155,6 +362,66 @@ public final class SourceDeck {
         let upper = index + 1 < markers.count ? markers[index + 1].frame - minimumSliceFrames : frameCount - 1
         guard lower <= upper else { return }
         markers[index].frame = min(max(frame, lower), upper)
+    }
+
+    /// Moves the start boundary of the first slice (the lower bound of `activeRegion`),
+    /// clamped to stay at least `minimumSliceFrames` before the first slice's end.
+    public func moveFirstSliceStart(to frame: Int, upperLimit: Int? = nil, clearSelectionAtZero: Bool = false) {
+        guard frameCount > 0 else { return }
+        let region = activeRegion
+        let sliceEnd = upperLimit ?? slices.first?.upperBound ?? region.upperBound
+        let maxStart = min(sliceEnd, region.upperBound) - minimumSliceFrames
+        guard maxStart >= 0 else { return }
+        let clamped = min(max(frame, 0), maxStart)
+        if clearSelectionAtZero, clamped == 0, region.upperBound == frameCount {
+            cursor = 0
+            guard selection != nil else { return }
+            record("slice.start")
+            selection = nil
+            return
+        }
+        let next = clamped..<region.upperBound
+        cursor = clamped
+        guard next != selection else { return }
+        record("slice.start")
+        selection = next
+    }
+
+    /// Replaces the deck's audio with a cropped sub-buffer of `region`, rebasing markers,
+    /// onsets, tempo phase and source offset while remaining undoable.
+    public func applyCrop(buffer cropped: SampleBuffer, waveform: WaveformPyramid, region: Range<Int>) {
+        guard cropped.frameCount > 0 else { return }
+        record("crop.\(region.lowerBound).\(region.upperBound)")
+        lastEdit = nil
+
+        let shift = region.lowerBound
+        self.buffer = cropped
+        self.waveform = waveform
+        waveformRevision += 1
+        cropOffsetSeconds += Double(shift) / cropped.sampleRate
+        editingAssetID = nil
+
+        markers = markers
+            .filter { $0.frame > region.lowerBound && $0.frame < region.upperBound }
+            .map { SliceMarker(id: $0.id, frame: $0.frame - shift) }
+            .sorted { $0.frame < $1.frame }
+        onsets = onsets
+            .filter { $0.frame >= region.lowerBound && $0.frame < region.upperBound }
+            .map { Onset(frame: $0.frame - shift, strength: $0.strength) }
+        if let existingTempo = tempo, existingTempo.bpm > 0 {
+            let beatFrames = cropped.sampleRate * 60 / existingTempo.bpm
+            var shiftedBeat = (existingTempo.firstBeatFrame - Double(shift))
+                .truncatingRemainder(dividingBy: beatFrames)
+            if shiftedBeat < 0 { shiftedBeat += beatFrames }
+            tempo = TempoEstimate(bpm: existingTempo.bpm, confidence: existingTempo.confidence,
+                                  firstBeatFrame: shiftedBeat)
+        }
+        selection = nil
+        cursor = 0
+        previewedSliceIndex = nil
+        lastAuditionedRange = nil
+        visible = 0..<Double(max(cropped.frameCount, 1))
+        onAudioChanged?(cropped)
     }
 
     public func removeMarker(_ id: UUID) {
@@ -213,6 +480,8 @@ public final class SourceDeck {
         tempo = nil
         key = nil
         editingAssetID = nil
+        cropOffsetSeconds = 0
+        pitchSemitones = 0
         selection = nil
         markers = []
         cursor = 0
@@ -223,6 +492,10 @@ public final class SourceDeck {
         canRedo = false
         lastEdit = nil
         isLiveChop = false
+        isSlicePreviewMode = false
+        previewedSliceIndex = nil
+        lastAuditionedRange = nil
+        onPitchChanged?(0)
     }
 
     func setAudio(_ buffer: SampleBuffer, waveform: WaveformPyramid) {

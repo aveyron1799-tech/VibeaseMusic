@@ -9,6 +9,7 @@ struct ClassicMainWindow: View {
     @Environment(SettingsManager.self) private var settings
     @Environment(ToastCenter.self) private var toasts
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openWindow) private var openWindow
 
     @AppStorage("classic.sidebarWidth") private var storedSidebarWidth: Double = 224
     @State private var isSidebarVisible = true
@@ -95,6 +96,7 @@ struct ClassicMainWindow: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .classicPlayerChrome()
             .environment(\.classicSidebarLeadingInset, sidebarLeadingInset)
+            .environment(\.classicTopBarInset, isFullScreen ? headerHeight : 0)
             .environment(\.classicSidebarResizing, isResizingSidebar)
             .onPreferenceChange(ClassicSuppressTopFadeKey.self) { suppressTopFade = $0 }
 
@@ -133,6 +135,13 @@ struct ClassicMainWindow: View {
                 .simultaneousGesture(TapGesture().onEnded {
                     if searchFocused { searchFocused = false }
                 })
+
+            // 4. In-window top bar in full screen: macOS auto-hides NSToolbar in full screen
+            // unless hosted inside the window's own view hierarchy. Rendering the exact same
+            // controls in-window keeps sidebar toggle, back, title, and search always visible.
+            if isFullScreen && !player.showNowPlaying {
+                fullScreenTopBar
+            }
         }
         // Host all top-bar interactive controls inside the real window toolbar so
         // they sit above NSTitlebarView and receive 100% of clicks, hovers & focus,
@@ -163,7 +172,7 @@ struct ClassicMainWindow: View {
             }
         }
         .toolbar(removing: .title)
-        .toolbar(player.showNowPlaying && pageCoversToolbar ? .hidden : .automatic, for: .windowToolbar)
+        .toolbar((player.showNowPlaying && pageCoversToolbar) || isFullScreen ? .hidden : .automatic, for: .windowToolbar)
         .task(id: player.showNowPlaying) {
             pageCoversToolbar = false
             guard player.showNowPlaying else { return }
@@ -222,7 +231,7 @@ struct ClassicMainWindow: View {
         .overlay(alignment: .topTrailing) {
             if !searchSuggestions.isEmpty && !player.showNowPlaying {
                 searchSuggestionsPanel
-                    .padding(.top, 4)
+                    .padding(.top, isFullScreen ? headerHeight + 4 : 4)
                     .padding(.trailing, 20)
                     .transition(.opacity)
             }
@@ -260,6 +269,7 @@ struct ClassicMainWindow: View {
             searchSuggestions = []
         }
         .task {
+            WindowManager.shared.openMainWindowAction = { openWindow(id: "main") }
             DesktopLyricsController.shared.sync(with: settings.showDesktopLyrics)
             await account.bootstrap()
         }
@@ -284,7 +294,7 @@ struct ClassicMainWindow: View {
                 .environment(settings)
                 .environment(toasts)
                 .environment(\.openLogin, OpenLoginAction(id: loginActionID) { showLogin = true })
-                .tint(ClassicTheme.accent)
+                .tint(.primary)
                 .focusEffectDisabled()
             }
             .ignoresSafeArea()
@@ -293,7 +303,7 @@ struct ClassicMainWindow: View {
             if let toast = toasts.current {
                 ClassicToastView(toast: toast)
                     .transition(.move(edge: .top).combined(with: .opacity))
-                    .padding(.top, 12)
+                    .padding(.top, isFullScreen && !player.showNowPlaying ? headerHeight + 12 : 12)
             }
         }
         .environment(\.openLogin, OpenLoginAction(id: loginActionID) { showLogin = true })
@@ -351,6 +361,71 @@ struct ClassicMainWindow: View {
         // and player bar padding so toggling never triggers a full-window animated
         // transaction over the toolbar or detail shelves.
         isSidebarVisible.toggle()
+    }
+
+    // MARK: - Full-Screen In-Window Top Bar
+
+    private var fullScreenTopBar: some View {
+        let toggleSize: CGFloat = 28
+        let rightInnerMargin: CGFloat = 12
+        let expandedLeadingPad = max(
+            12,
+            sidebarOuterMargin + effectiveSidebarWidth - rightInnerMargin - toggleSize
+        )
+
+        return HStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if isSidebarVisible {
+                    Color.clear
+                        .frame(width: expandedLeadingPad, height: 1)
+
+                    SidebarGlassIconButton(
+                        systemName: "sidebar.leading",
+                        size: 13.5,
+                        weight: .medium,
+                        hitSize: toggleSize,
+                        action: toggleSidebar
+                    )
+                    .help("隐藏边栏")
+                    .accessibilityLabel("隐藏边栏")
+
+                    Color.clear
+                        .frame(width: rightInnerMargin + 24, height: 1)
+                } else {
+                    FloatingChromeGlassButton(systemName: "sidebar.leading", size: 13.5) {
+                        toggleSidebar()
+                    }
+                    .help("显示边栏")
+                    .accessibilityLabel("显示边栏")
+                    .padding(.leading, 18)
+                    .padding(.trailing, 10)
+                }
+
+                if !path.isEmpty {
+                    FloatingChromeGlassButton(systemName: "chevron.left", size: 12.5, weight: .semibold) {
+                        path.removeLast()
+                    }
+                    .help("返回")
+                    .accessibilityLabel("返回")
+                    .padding(.trailing, 10)
+                }
+
+                Text(displayedHeaderTitle)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.86))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .animation(isResizingSidebar ? nil : .spring(response: 0.26, dampingFraction: 0.90), value: isSidebarVisible)
+
+            Spacer(minLength: 16)
+
+            toolbarSearchField
+                .padding(.trailing, 12)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: headerHeight - sidebarOuterMargin)
+        .padding(.top, sidebarOuterMargin)
     }
 
     // MARK: - Native Toolbar Interactive Controls
@@ -597,15 +672,26 @@ private struct ClassicDetailColumn: View, Equatable {
 
     private var loginPrompt: some View {
         VStack(spacing: 16) {
-            Image(systemName: "heart.circle")
-                .font(.system(size: 48))
-                .foregroundStyle(.tertiary)
+            ZStack {
+                Circle()
+                    .fill(.primary.opacity(0.08))
+                    .overlay(Circle().strokeBorder(.primary.opacity(0.12), lineWidth: 0.7))
+                    .frame(width: 60, height: 60)
+                Image(systemName: "heart")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(.primary.opacity(0.84))
+            }
             Text("登录后查看你喜欢的音乐")
-                .font(.headline)
-            Button("登录") { showLogin = true }
-                .buttonStyle(.borderedProminent)
-                .tint(ClassicTheme.accent)
+                .font(.system(size: 16, weight: .semibold))
+            LiquidGlassCapsuleButton("登录", role: .prominent) {
+                showLogin = true
+            }
         }
+        .padding(.horizontal, 36)
+        .padding(.vertical, 32)
+        .background { LiquidGlassCardSurface(cornerRadius: 22) }
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 18, y: 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -618,50 +704,15 @@ private struct FloatingChromeGlassButton: View {
     var weight: Font.Weight = .medium
     let action: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovering = false
-
-    private var isDark: Bool { colorScheme == .dark }
-
     var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle()
-                    .fill(
-                        isDark
-                            ? Color.white.opacity(isHovering ? 0.18 : 0.10)
-                            : Color.white.opacity(isHovering ? 0.88 : 0.68)
-                    )
-                    .overlay(
-                        Circle().strokeBorder(
-                            LinearGradient(
-                                colors: isDark
-                                    ? [.white.opacity(0.38), .white.opacity(0.10)]
-                                    : [.white.opacity(0.95), .white.opacity(0.35)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 0.8
-                        )
-                    )
-                    .overlay {
-                        if !isDark {
-                            Circle().strokeBorder(Color.black.opacity(0.07), lineWidth: 0.5)
-                        }
-                    }
-                    .shadow(color: .black.opacity(isDark ? 0.24 : 0.07), radius: 6, y: 2)
-
-                Image(systemName: systemName)
-                    .font(.system(size: size, weight: weight))
-                    .foregroundStyle(isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.76))
-            }
-            .frame(width: 30, height: 30)
-            .contentShape(Circle())
-        }
-        .buttonStyle(GlassPressStyle())
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering }
-        }
+        LiquidGlassCircleButton(
+            systemName: systemName,
+            iconSize: size,
+            weight: weight,
+            diameter: 30,
+            tone: .adaptive,
+            action: action
+        )
     }
 }
 
@@ -822,31 +873,8 @@ struct ClassicSearchFieldView: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
         .background {
-            Capsule()
-                .fill(
-                    isDark
-                        ? Color.white.opacity(focused ? 0.14 : 0.08)
-                        : Color.white.opacity(focused ? 0.88 : 0.66)
-                )
+            LiquidGlassInputCapsule(isFocused: focused, useLiveGlass: true)
         }
-        .overlay(
-            Capsule().strokeBorder(
-                LinearGradient(
-                    colors: isDark
-                        ? [.white.opacity(focused ? 0.36 : 0.22), .white.opacity(0.08)]
-                        : [.white.opacity(0.95), .white.opacity(0.35)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 0.8
-            )
-        )
-        .overlay {
-            if !isDark {
-                Capsule().strokeBorder(Color.black.opacity(focused ? 0.12 : 0.07), lineWidth: 0.5)
-            }
-        }
-        .shadow(color: .black.opacity(isDark ? 0.22 : 0.05), radius: focused ? 8 : 5, y: 2)
         .animation(ClassicAnimation.quick, value: focused)
         .task {
             if let keyword = try? await NeteaseAPI.searchDefaultKeyword(), !keyword.isEmpty {

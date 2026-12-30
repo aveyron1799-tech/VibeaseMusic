@@ -16,7 +16,7 @@ struct VibeaseMusicApp: App {
                 .environment(account)
                 .environment(settings)
                 .environment(toasts)
-                .tint(ClassicTheme.accent)
+                .tint(.primary)
                 // No system focus ring on buttons; hover and press states carry the feedback.
                 .focusEffectDisabled()
                 .frame(minWidth: ClassicTheme.Layout.minWindowWidth,
@@ -176,13 +176,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if MainActor.assumeIsolated({ ImmersiveStageController.shared.isPresented }) {
-            MainActor.assumeIsolated { ImmersiveStageController.shared.bringForward() }
-            return false
+        MainActor.assumeIsolated {
+            if ImmersiveStageController.shared.isPresented {
+                ImmersiveStageController.shared.bringForward()
+                return false
+            }
+            // Ignore AppKit's `flag` because floating overlays such as desktop lyrics
+            // stay visible while the main window is closed, making `flag` true.
+            if !WindowManager.hasVisibleAppWindow {
+                return !WindowManager.showMainWindow()
+            }
+            return true
         }
-        if !flag {
-            WindowManager.showMainWindow()
-        }
-        return true
     }
 }

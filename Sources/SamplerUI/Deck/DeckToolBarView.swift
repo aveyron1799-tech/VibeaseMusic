@@ -19,12 +19,12 @@ struct DeckToolBarView: View {
     private var controlsDisabled: Bool { isDisabled || !deck.isReady }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             auditionGroup
             hairlineDivider
             slicingGroup
             hairlineDivider
-            beatSelectMenu
+            regionGroup
             hairlineDivider
             snapSelector
             hairlineDivider
@@ -45,31 +45,54 @@ struct DeckToolBarView: View {
                         .font(.system(size: 10, weight: .semibold))
                     Text(session.isDeckPlaying ? "停止" : "试听")
                 }
-                .frame(width: 44)
+                .frame(width: 42)
             }
-            .buttonStyle(.skKey(isOn: session.isDeckPlaying, light: SK.accent, padding: 8))
+            .buttonStyle(.skKey(isOn: session.isDeckPlaying, light: SK.accent, padding: 7))
             .disabled(controlsDisabled)
-            .help("试听选区或从光标处开始播放（Tab）")
+            .help("试听选区或从光标处播放（编辑采样时按空格，或随时按 Tab）")
             .accessibilityLabel(session.isDeckPlaying ? "停止试听" : "试听波形")
 
             SKIconKey(systemName: "repeat", help: "循环试听选区",
                       isOn: deck.isLooping, light: SK.ivory, size: 11.5) {
+                session.playbackFocus = .deck
                 deck.isLooping.toggle()
                 session.deckSelectionChanged()
             }
             .disabled(controlsDisabled)
 
-            Button { deck.isLiveChop.toggle() } label: {
+            Button {
+                session.playbackFocus = .deck
+                deck.isLiveChop.toggle()
+            } label: {
                 HStack(spacing: 4) {
                     SKLamp(isOn: deck.isLiveChop, color: SK.accent)
                     Text("边听边切")
                 }
+                .fixedSize()
             }
-            .buttonStyle(.skKey(isOn: deck.isLiveChop, light: SK.accent, padding: 8))
+            .buttonStyle(.skKey(isOn: deck.isLiveChop, light: SK.accent, padding: 7))
+            .fixedSize()
             .disabled(controlsDisabled)
             .help("开启后，试听过程中敲击打击垫会在播放头处落下切片标记")
             .accessibilityLabel("边听边切")
             .accessibilityAddTraits(deck.isLiveChop ? .isSelected : [])
+
+            Button {
+                session.playbackFocus = .deck
+                deck.isSlicePreviewMode.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    SKLamp(isOn: deck.isSlicePreviewMode, color: SK.amber)
+                    Text("试切")
+                }
+                .fixedSize()
+            }
+            .buttonStyle(.skKey(isOn: deck.isSlicePreviewMode, light: SK.amber, padding: 7))
+            .fixedSize()
+            .disabled(controlsDisabled)
+            .help("键盘试切模式 (P)：未铺到打击垫前，直接按 Z–4 预览切片 1–16（随时也可用 ←/→ 或 ⌥+Z–4 预览）")
+            .accessibilityLabel("键盘试切预览")
+            .accessibilityAddTraits(deck.isSlicePreviewMode ? .isSelected : [])
         }
     }
 
@@ -78,9 +101,11 @@ struct DeckToolBarView: View {
     private var slicingGroup: some View {
         HStack(spacing: 4) {
             Button("瞬态") {
+                session.playbackFocus = .deck
                 deck.sliceByTransients(sensitivity: transientSensitivity)
             }
-            .buttonStyle(.skKey(padding: 8))
+            .buttonStyle(.skKey(padding: 7))
+            .fixedSize()
             .disabled(controlsDisabled)
             .help("按检测到的瞬态强弱自动切片，配合右侧滑条实时调整密度")
             .accessibilityLabel("瞬态切片")
@@ -89,6 +114,7 @@ struct DeckToolBarView: View {
                 value: $transientSensitivity,
                 isEnabled: !controlsDisabled,
                 onChange: { next in
+                    session.playbackFocus = .deck
                     deck.sliceByTransients(sensitivity: next)
                 }
             )
@@ -97,11 +123,13 @@ struct DeckToolBarView: View {
                 items: {
                     [4, 8, 16, 32].map { count in
                         DeckMenuItem(title: String(localized: "等分 \(count) 份")) {
+                            session.playbackFocus = .deck
                             deck.sliceEqually(count)
                         }
                     }
                 },
                 isEnabled: !controlsDisabled,
+                padding: 7,
                 help: "把当前选区（或全曲）等分为指定数量的切片",
                 accessibilityLabel: "等分切片"
             ) {
@@ -109,30 +137,52 @@ struct DeckToolBarView: View {
             }
 
             SKIconKey(systemName: "trash", help: "清除所有切片标记", size: 11.5) {
+                session.playbackFocus = .deck
                 deck.clearMarkers()
             }
             .disabled(controlsDisabled || deck.markers.isEmpty)
         }
     }
 
-    // MARK: - Beat Selection
+    // MARK: - Beat Selection & Crop
 
-    private var beatSelectMenu: some View {
+    private var regionGroup: some View {
         let canSelectBeats = !controlsDisabled && (deck.tempo?.bpm ?? 0) > 0
-        return DeckPopupMenuKey(
-            items: {
-                [1, 2, 4, 8].map { beats in
-                    DeckMenuItem(title: String(localized: "选取 \(beats) 拍")) {
-                        deck.selectBeats(beats, from: deck.cursor)
-                        session.deckSelectionChanged()
+        return HStack(spacing: 4) {
+            DeckPopupMenuKey(
+                items: {
+                    [1, 2, 4, 8].map { beats in
+                        DeckMenuItem(title: String(localized: "选取 \(beats) 拍")) {
+                            session.playbackFocus = .deck
+                            deck.clearAuditionFocus()
+                            deck.selectBeats(beats, from: deck.cursor)
+                            session.deckSelectionChanged()
+                        }
                     }
+                },
+                isEnabled: canSelectBeats,
+                padding: 7,
+                help: canSelectBeats ? "从当前光标处按 BPM 选取整拍长度" : "需要已知 BPM 才能按拍选取",
+                accessibilityLabel: "按拍选取"
+            ) {
+                Text("选拍")
+            }
+
+            Button {
+                Task { _ = await session.cropDeckToSelection() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("裁剪")
                 }
-            },
-            isEnabled: canSelectBeats,
-            help: canSelectBeats ? "从当前光标处按 BPM 选取整拍长度" : "需要已知 BPM 才能按拍选取",
-            accessibilityLabel: "按拍选取"
-        ) {
-            Text("选拍")
+                .fixedSize()
+            }
+            .buttonStyle(.skKey(light: SK.amber, padding: 7))
+            .fixedSize()
+            .disabled(controlsDisabled || !deck.canCrop)
+            .help("保留当前选区并裁去多余部分，将长采样裁剪为短采样（支持 ⌘Z 撤销）")
+            .accessibilityLabel("裁剪为短采样")
         }
     }
 
@@ -142,8 +192,10 @@ struct DeckToolBarView: View {
         SKSegmented(
             options: SnapMode.allCases,
             selection: Binding(get: { deck.snap }, set: { deck.snap = $0 }),
-            light: SK.ivory
+            light: SK.ivory,
+            horizontalPadding: 6
         ) { DeckFormatting.snapShortTitle($0) }
+        .fixedSize()
         .disabled(controlsDisabled)
         .opacity(controlsDisabled ? 0.45 : 1)
         .help("拖动选区与切片时的吸附方式（按住 ⌘ 临时关闭吸附）")
@@ -183,7 +235,7 @@ struct DeckToolBarView: View {
 
     private var primaryActions: some View {
         let isEditing = deck.editingAssetID != nil
-        return HStack(spacing: 6) {
+        return HStack(spacing: 4) {
             HStack(spacing: 2) {
                 Button {
                     if NSEvent.modifierFlags.contains(.option) {
@@ -192,13 +244,15 @@ struct DeckToolBarView: View {
                         Task { await session.saveSample() }
                     }
                 } label: {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: isEditing ? "square.and.arrow.down.on.square" : "tray.and.arrow.down")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(isEditing ? "更新采样" : "存入唱片箱")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(isEditing ? "更新" : "存库")
                     }
+                    .fixedSize()
                 }
-                .buttonStyle(.skKey(light: SK.ivory, padding: 9))
+                .buttonStyle(.skKey(light: SK.ivory, padding: 7))
+                .fixedSize()
                 .disabled(controlsDisabled)
                 .help(isEditing
                       ? "更新唱片箱中当前采样的边界与切片（按住 ⌥ 可修改名称与标签）"
@@ -206,34 +260,87 @@ struct DeckToolBarView: View {
 
                 Button(action: openSavePopover) {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .frame(width: 10)
+                        .font(.system(size: 9, weight: .semibold))
+                        .frame(width: 9)
                 }
-                .buttonStyle(.skKey(light: SK.ivory, padding: 5))
+                .buttonStyle(.skKey(light: SK.ivory, padding: 4))
+                .fixedSize()
                 .disabled(controlsDisabled)
-                .help("设置采样名称与标签后再保存")
+                .help("设置采样名称与标签后再存入唱片箱")
                 .accessibilityLabel("自定义采样名称与标签")
             }
             .popover(isPresented: $showSavePopover, arrowEdge: .bottom) {
                 savePopoverContent
             }
 
-            Button {
-                Task { await session.sendSlicesToPads() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(controlsDisabled ? SK.inkDisabled : SK.amber)
-                    Text("铺到打击垫")
+            HStack(spacing: 2) {
+                Button {
+                    let group = session.nextUnusedChokeGroup()
+                    Task { await session.sendSlicesToPads(chokeGroup: group) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(controlsDisabled ? SK.inkDisabled : SK.amber)
+                        Text("分组到Pad")
+                    }
+                    .fixedSize()
                 }
+                .buttonStyle(.skKey(light: SK.amber, padding: 7))
+                .fixedSize()
+                .disabled(controlsDisabled)
+                .help("保存并把切片铺到当前库，自动归入同一分组（同组发声互斥且参数同步）")
+                .accessibilityLabel("分组到打击垫")
+
+                SKMenuKey(
+                    light: SK.amber,
+                    horizontalPadding: 4,
+                    isEnabled: !controlsDisabled,
+                    helpText: "选择具体分组编号（组 1–8）并铺到打击垫",
+                    makeMenu: buildSendToPadsMenu
+                ) {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .frame(width: 9)
+                }
+                .accessibilityLabel("选择分组并铺到打击垫")
             }
-            .buttonStyle(.skKey(light: SK.amber, padding: 9))
+
+            Button {
+                Task { await session.sendSlicesToPads(chokeGroup: 0) }
+            } label: {
+                Text("不分组到Pad")
+                    .fixedSize()
+            }
+            .buttonStyle(.skKey(light: SK.ivory, padding: 7))
+            .fixedSize()
             .disabled(controlsDisabled)
-            .help("保存当前选区并将所有切片依次铺到当前库的打击垫上")
-            .accessibilityLabel("铺到打击垫")
+            .help("保存并把切片铺到当前库，不归入分组（各打击垫独立发声且独立调参）")
+            .accessibilityLabel("不分组到打击垫")
         }
         .fixedSize()
+    }
+
+    private func buildSendToPadsMenu() -> NSMenu {
+        let menu = NSMenu()
+        let nextGroup = session.nextUnusedChokeGroup()
+        menu.addActionItem(
+            title: String(localized: "自动归入空闲分组（组 \(nextGroup)）"),
+            image: SequencerFormat.colorSwatch(nextGroup - 1)
+        ) {
+            Task { await session.sendSlicesToPads(chokeGroup: nextGroup) }
+        }
+        menu.addItem(.separator())
+        for group in 1...SamplerConstants.chokeGroupCount {
+            let count = session.chokeGroupMembers(group).count
+            let title = count > 0
+                ? String(localized: "归入组 \(group)（已有 \(count) 个）")
+                : String(localized: "归入组 \(group)")
+            menu.addActionItem(title: title, image: SequencerFormat.colorSwatch(group - 1)) {
+                Task { await session.sendSlicesToPads(chokeGroup: group) }
+            }
+        }
+        return menu
     }
 
     private func openSavePopover() {
@@ -361,7 +468,7 @@ private struct DeckSensitivitySlider: View {
     @State private var startValue = 0.5
     @State private var draggedPoints: CGFloat = 0
 
-    private let trackWidth: CGFloat = 68
+    private let trackWidth: CGFloat = 46
 
     var body: some View {
         GeometryReader { proxy in

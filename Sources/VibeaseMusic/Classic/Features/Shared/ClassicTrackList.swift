@@ -27,27 +27,41 @@ struct ClassicTrackRow: View {
 
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
     @State private var isHoveringAlbum = false
 
     private var isCurrent: Bool { player.currentTrack?.id == track.id }
     private var isPlayable: Bool { playability == .playable }
+    private var isDark: Bool { colorScheme == .dark }
 
     var body: some View {
+        let coverShape = RoundedRectangle(cornerRadius: ClassicTheme.Radius.small, style: .continuous)
+
         HStack(spacing: 12) {
             leadingIndicator
 
             if style != .albumTrack {
                 CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
                     .frame(width: 42, height: 42)
-                    .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.small, style: .continuous))
+                    .clipShape(coverShape)
+                    .overlay(
+                        coverShape.strokeBorder(
+                            .white.opacity(isDark ? 0.16 : 0.65),
+                            lineWidth: 0.5
+                        )
+                    )
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(track.name)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(isCurrent ? ClassicTheme.accent : .primary)
+                        .font(.system(size: 13, weight: isCurrent ? .semibold : .medium))
+                        .foregroundStyle(
+                            isCurrent
+                                ? (isDark ? Color.white.opacity(0.98) : Color.black.opacity(0.94))
+                                : .primary
+                        )
                         .lineLimit(1)
                     if let subtitle = track.subtitle {
                         Text("(\(subtitle))")
@@ -56,7 +70,7 @@ struct ClassicTrackRow: View {
                             .lineLimit(1)
                     }
                     if track.fee == 1 {
-                        ClassicVIPBadge()
+                        GlassMicroBadge(text: "VIP")
                     }
                 }
                 Text(track.artistNames)
@@ -95,8 +109,11 @@ struct ClassicTrackRow: View {
         .frame(height: style == .albumTrack ? 46 : 52)
         .opacity(isPlayable ? 1 : 0.45)
         .background(
-            RoundedRectangle(cornerRadius: ClassicTheme.Radius.standard, style: .continuous)
-                .fill(isHovering ? Color.primary.opacity(0.06) : .clear)
+            LiquidGlassRowBackdrop(
+                cornerRadius: 10,
+                isActive: isCurrent,
+                isHovering: isHovering
+            )
         )
         .contentShape(Rectangle())
         .onSettledHover { hovering in
@@ -150,22 +167,15 @@ struct ClassicTrackRow: View {
     }
 
     private var likeAndDuration: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             let liked = account.isLiked(track.id)
             ZStack {
                 if liked || isHovering {
-                    Button {
-                        Task { await account.toggleLike(trackID: track.id) }
-                    } label: {
-                        Image(systemName: liked ? "heart.fill" : "heart")
-                            .font(.system(size: 12))
-                            .foregroundStyle(liked ? AnyShapeStyle(ClassicTheme.accent) : AnyShapeStyle(.secondary))
-                    }
-                    .buttonStyle(.classicPressable)
-                    .transition(.opacity)
+                    LiquidGlassHeartButton(trackID: track.id, size: 12.5, hitSize: 24)
+                        .transition(.opacity)
                 }
             }
-            .frame(width: 14)
+            .frame(width: 24)
 
             Text(track.durationText)
                 .font(.system(size: 11.5).monospacedDigit())
@@ -229,11 +239,12 @@ struct ClassicTrackRow: View {
 
 struct ClassicPlayingIndicator: View {
     var animating: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         PlaybackBars(
             motion: .level,
-            color: ClassicTheme.accent,
+            color: colorScheme == .dark ? .white.opacity(0.95) : Color(white: 0.14).opacity(0.86),
             barWidth: 2.5,
             spacing: 2,
             heights: [12, 12, 12, 12],

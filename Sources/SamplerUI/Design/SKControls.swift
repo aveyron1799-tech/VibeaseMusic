@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A physical key. Lit keys glow from within instead of changing to a filled button.
+/// A physical key. Active keys illuminate with a warm backlit keycap glow and crisp rim.
 struct SKKeyStyle: ButtonStyle {
     var isOn = false
     var light: Color = SK.ivory
@@ -11,23 +11,44 @@ struct SKKeyStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let isDown = configuration.isPressed
+        let lit = isOn && isEnabled
         let shape = RoundedRectangle(cornerRadius: SK.keyRadius, style: .continuous)
         configuration.label
-            .font(SK.label)
-            .foregroundStyle(!isEnabled ? SK.inkDisabled : isOn ? light : SK.ink.opacity(0.86))
-            .shadow(color: isOn && isEnabled ? light.opacity(0.55) : .clear, radius: 5)
+            .font(lit ? .system(size: 11, weight: .semibold) : SK.label)
+            .foregroundStyle(!isEnabled ? SK.inkDisabled : lit ? Color.white : SK.ink.opacity(0.86))
+            .shadow(color: lit ? light.opacity(0.55) : .clear, radius: 4)
             .padding(.horizontal, horizontalPadding)
             .frame(height: height)
             .background {
-                shape
-                    .fill(LinearGradient(colors: isDown || isOn ? [SK.panelBottom, SK.panelBottom] : [SK.keyTop, SK.keyBottom],
-                                         startPoint: .top, endPoint: .bottom))
-                    .overlay {
-                        shape.strokeBorder(LinearGradient(colors: [isDown ? .black.opacity(0.4) : .white.opacity(0.13), .clear],
-                                                          startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                ZStack {
+                    shape
+                        .fill(LinearGradient(
+                            colors: isDown ? [SK.panelBottom, SK.panelBottom]
+                                : lit ? [SK.panelTop, SK.panelBottom]
+                                : [SK.keyTop, SK.keyBottom],
+                            startPoint: .top, endPoint: .bottom
+                        ))
+                    if lit {
+                        shape
+                            .fill(LinearGradient(
+                                colors: [light.opacity(0.32), light.opacity(0.16)],
+                                startPoint: .top, endPoint: .bottom
+                            ))
                     }
-                    .overlay { shape.stroke(SK.seam, lineWidth: 1) }
-                    .shadow(color: .black.opacity(isDown ? 0 : 0.4), radius: 1.5, y: 1.5)
+                }
+                .overlay {
+                    shape.strokeBorder(
+                        lit
+                            ? LinearGradient(colors: [light.opacity(0.92), light.opacity(0.55)],
+                                             startPoint: .top, endPoint: .bottom)
+                            : LinearGradient(colors: [isDown ? .black.opacity(0.4) : .white.opacity(0.13), .clear],
+                                             startPoint: .top, endPoint: .bottom),
+                        lineWidth: lit ? 1.15 : 1
+                    )
+                }
+                .overlay { shape.stroke(SK.seam, lineWidth: 1) }
+                .shadow(color: lit ? light.opacity(0.28) : .black.opacity(isDown ? 0 : 0.4),
+                        radius: lit ? 5 : 1.5, y: lit ? 0 : 1.5)
             }
             .offset(y: isDown ? 1 : 0)
             .animation(isDown ? nil : SK.release, value: isDown)
@@ -69,23 +90,32 @@ struct SKSegmented<Value: Hashable>: View {
     let options: [Value]
     @Binding var selection: Value
     var light: Color = SK.ivory
+    var horizontalPadding: CGFloat = 10
     let title: (Value) -> String
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options, id: \.self) { option in
                 let isOn = option == selection
+                let shape = RoundedRectangle(cornerRadius: SK.keyRadius - 1, style: .continuous)
                 Button { selection = option } label: {
                     Text(title(option))
-                        .font(SK.label)
-                        .foregroundStyle(isOn ? light : SK.inkSecondary)
-                        .padding(.horizontal, 10)
+                        .font(isOn ? .system(size: 11, weight: .semibold) : SK.label)
+                        .foregroundStyle(isOn ? Color.white : SK.inkSecondary)
+                        .shadow(color: isOn ? light.opacity(0.45) : .clear, radius: 3)
+                        .padding(.horizontal, horizontalPadding)
                         .frame(height: SK.keyHeight - 4)
                         .background {
                             if isOn {
-                                RoundedRectangle(cornerRadius: SK.keyRadius - 1, style: .continuous)
-                                    .fill(LinearGradient(colors: [SK.keyTop, SK.keyBottom], startPoint: .top, endPoint: .bottom))
-                                    .shadow(color: .black.opacity(0.5), radius: 1.5, y: 1)
+                                ZStack {
+                                    shape.fill(LinearGradient(colors: [SK.keyTop, SK.keyBottom], startPoint: .top, endPoint: .bottom))
+                                    shape.fill(LinearGradient(colors: [light.opacity(0.28), light.opacity(0.14)], startPoint: .top, endPoint: .bottom))
+                                }
+                                .overlay {
+                                    shape.strokeBorder(light.opacity(0.76), lineWidth: 1)
+                                }
+                                .shadow(color: light.opacity(0.20), radius: 3.5, y: 0)
+                                .shadow(color: .black.opacity(0.45), radius: 1.5, y: 1)
                             }
                         }
                         .contentShape(Rectangle())
@@ -108,7 +138,10 @@ struct SKReadout: View {
     let range: ClosedRange<Double>
     /// Value change per point dragged.
     var speed: Double = 0.25
+    /// Optional value change per scroll wheel step (defaults to `speed`).
+    var scrollStep: Double? = nil
     var font: Font = SK.readoutLarge
+    var foregroundColor: Color = SK.ivory
     var width: CGFloat = 76
     let accessibilityLabel: LocalizedStringKey
     let format: (Double) -> String
@@ -146,7 +179,8 @@ struct SKReadout: View {
                                 isFocused = true
                             },
                             onScroll: { step, fine in
-                                onChange(min(max(value + Double(step) * speed * (fine ? 0.1 : 1), range.lowerBound), range.upperBound))
+                                let stepSize = scrollStep ?? speed
+                                onChange(min(max(value + Double(step) * stepSize * (fine ? 0.1 : 1), range.lowerBound), range.upperBound))
                             }
                         )
                         .padding(-6)
@@ -154,20 +188,23 @@ struct SKReadout: View {
             }
         }
         .font(font)
-        .foregroundStyle(SK.ivory)
+        .foregroundStyle(foregroundColor)
         .frame(width: width)
         .accessibilityElement()
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(format(value))
         .accessibilityAdjustableAction { direction in
-            onChange(min(max(value + (direction == .increment ? 1 : -1) * speed * 4, range.lowerBound), range.upperBound))
+            let stepSize = scrollStep ?? (speed * 4)
+            onChange(min(max(value + (direction == .increment ? 1 : -1) * stepSize, range.lowerBound), range.upperBound))
         }
     }
 
     private func commit() {
         isTyping = false
         // The formatted text may carry a unit or a placeholder around what was typed.
-        if let match = text.firstMatch(of: #/-?\d+(?:\.\d+)?/#), let typed = Double(match.output) { onChange(min(max(typed, range.lowerBound), range.upperBound)) }
+        if let match = text.firstMatch(of: #/[+-]?\d+(?:\.\d+)?/#), let typed = Double(match.output) {
+            onChange(min(max(typed, range.lowerBound), range.upperBound))
+        }
     }
 }
 
@@ -177,10 +214,18 @@ struct SKLamp: View {
 
     var body: some View {
         Circle()
-            .fill(isOn ? color : SK.well)
-            .frame(width: 6, height: 6)
-            .overlay { Circle().stroke(.black.opacity(0.6), lineWidth: 0.5) }
-            .shadow(color: isOn ? color.opacity(0.8) : .clear, radius: 4)
+            .fill(isOn ? color : SK.screen)
+            .frame(width: 6.5, height: 6.5)
+            .overlay {
+                if isOn {
+                    Circle()
+                        .fill(Color.white.opacity(0.55))
+                        .frame(width: 2.5, height: 2.5)
+                        .offset(x: -0.7, y: -0.7)
+                }
+            }
+            .overlay { Circle().stroke(isOn ? color.opacity(0.9) : .white.opacity(0.14), lineWidth: 0.6) }
+            .shadow(color: isOn ? color.opacity(0.9) : .clear, radius: 4.5)
             .accessibilityHidden(true)
     }
 }

@@ -253,7 +253,7 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
         super.viewDidMoveToWindow()
         removeWindowObservers()
         if let window {
-            isWindowHiddenOrMiniaturized = window.isMiniaturized || NSApp.isHidden
+            isWindowHiddenOrMiniaturized = window.isMiniaturized || NSApp.isHidden || !window.occlusionState.contains(.visible)
             installWindowObservers(for: window)
             setupDisplayLink()
             wakeDisplayLink()
@@ -277,6 +277,18 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
                     self?.discRenderTask?.cancel()
                     self?.discRenderTask = nil
                     self?.teardownDisplayLink()
+                }
+            },
+            nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window else { return }
+                    let hidden = NSApp.isHidden || window.isMiniaturized || !window.occlusionState.contains(.visible)
+                    self.isWindowHiddenOrMiniaturized = hidden
+                    if hidden {
+                        self.pauseDisplayLink()
+                    } else {
+                        self.resumeAfterUnhide()
+                    }
                 }
             },
             nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
@@ -338,6 +350,7 @@ final class PulledRecordNSView: NSView, NSDraggingSource {
             self?.onDisplayLink(link)
         }
         let link = self.displayLink(target: target, selector: #selector(CrateDisplayLinkTarget.step(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 60, preferred: 30)
         link.add(to: .main, forMode: .common)
         link.isPaused = true
         displayLink = link

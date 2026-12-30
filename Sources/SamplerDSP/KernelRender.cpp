@@ -77,30 +77,91 @@ inline void readBandLimited(const SDEngine &e, const BufferView &b, double pos, 
     const double frac = pos - static_cast<double>(center);
     const double fc = 0.48 / step;
     const double xScale = 2.0 * fc;
+    const float xScaleF = static_cast<float>(xScale);
     const double invHalf = 1.0 / static_cast<double>(half);
+    const double halfD = static_cast<double>(half);
+    const double sincPosScale = xScale * (4096.0 / e.sincMax);
+    const bool inBounds = (center - half + 1 >= 0)
+        && (center + half < static_cast<int>(b.frames));
+    const float *sincTable = e.sincTable;
+    const float *winTable = e.windowTable;
+    const float *srcL = b.left;
+
     float sumL = 0.0f;
     float sumR = 0.0f;
     float wsum = 0.0f;
-    for (int k = -half + 1; k <= half; ++k) {
-        const double d = static_cast<double>(k) - frac;
+
+    auto tapWeight = [&](double d) noexcept -> float {
         const double ad = std::fabs(d);
-        if (ad >= static_cast<double>(half)) continue;
-        const double x = ad * xScale;
-        const float w = static_cast<float>(xScale) * lookupSinc(e, x)
-                        * lookupWindow(e, 0.5 * (1.0 + d * invHalf));
-        const int idx = clampIndex(center + k, b.frames);
-        sumL += w * b.left[idx];
-        if (!b.mono) sumR += w * b.right[idx];
-        wsum += w;
+        if (ad >= halfD) return 0.0f;
+        const double sp = ad * sincPosScale;
+        if (sp >= 4096.0) return 0.0f;
+        const int si = static_cast<int>(sp);
+        const float sf = static_cast<float>(sp - static_cast<double>(si));
+        const float sincVal = sincTable[si] + sf * (sincTable[si + 1] - sincTable[si]);
+
+        const double wp = 1024.0 * (1.0 + d * invHalf);
+        int wi = static_cast<int>(wp);
+        float winVal;
+        if (wi >= 2048) winVal = winTable[2048];
+        else if (wi < 0) winVal = winTable[0];
+        else {
+            const float wf = static_cast<float>(wp - static_cast<double>(wi));
+            winVal = winTable[wi] + wf * (winTable[wi + 1] - winTable[wi]);
+        }
+        return xScaleF * sincVal * winVal;
+    };
+
+    if (b.mono) {
+        if (inBounds) {
+            for (int k = -half + 1; k <= half; ++k) {
+                const float w = tapWeight(static_cast<double>(k) - frac);
+                sumL += w * srcL[center + k];
+                wsum += w;
+            }
+        } else {
+            for (int k = -half + 1; k <= half; ++k) {
+                const float w = tapWeight(static_cast<double>(k) - frac);
+                sumL += w * srcL[clampIndex(center + k, b.frames)];
+                wsum += w;
+            }
+        }
+        if (std::fabs(wsum) < 1e-9f) {
+            outL = readHermite(srcL, b.frames, pos);
+            outR = outL;
+            return;
+        }
+        outL = flushDenormal(clampf(sanitizeFloat(sumL / wsum), -32.0f, 32.0f));
+        outR = outL;
+        return;
+    }
+
+    const float *srcR = b.right;
+    if (inBounds) {
+        for (int k = -half + 1; k <= half; ++k) {
+            const float w = tapWeight(static_cast<double>(k) - frac);
+            const int idx = center + k;
+            sumL += w * srcL[idx];
+            sumR += w * srcR[idx];
+            wsum += w;
+        }
+    } else {
+        for (int k = -half + 1; k <= half; ++k) {
+            const float w = tapWeight(static_cast<double>(k) - frac);
+            const int idx = clampIndex(center + k, b.frames);
+            sumL += w * srcL[idx];
+            sumR += w * srcR[idx];
+            wsum += w;
+        }
     }
     if (std::fabs(wsum) < 1e-9f) {
-        outL = readHermite(b.left, b.frames, pos);
-        outR = b.mono ? outL : readHermite(b.right, b.frames, pos);
+        outL = readHermite(srcL, b.frames, pos);
+        outR = readHermite(srcR, b.frames, pos);
         return;
     }
     const float inv = 1.0f / wsum;
     outL = flushDenormal(clampf(sanitizeFloat(sumL * inv), -32.0f, 32.0f));
-    outR = b.mono ? outL : flushDenormal(clampf(sanitizeFloat(sumR * inv), -32.0f, 32.0f));
+    outR = flushDenormal(clampf(sanitizeFloat(sumR * inv), -32.0f, 32.0f));
 }
 
 inline void readBuffer(const SDEngine &e, const BufferView &b, double pos, double step,
@@ -140,9 +201,13 @@ double patternLength(const SDEngine &e, int slot) noexcept {
 }
 
 double computeDeckFrame(const SDEngine &e) noexcept {
+    if (e.activeDeckMask == 0) return -1.0;
     double best = -1.0;
     uint64_t newest = 0;
-    for (int i = 0; i < kMaxDeckReaders; ++i) {
+    uint8_t mask = e.activeDeckMask;
+    while (mask) {
+        const int i = __builtin_ctz(mask);
+        mask &= static_cast<uint8_t>(mask - 1);
         const DeckReader &r = e.deck.readers[i];
         if (!r.active) continue;
         if (r.serial >= newest) {
@@ -159,6 +224,11 @@ void finishVoice(SDEngine &e, Voice &v) noexcept {
         releaseTokenRef(e, v.tokenSlot);
         v.tokenSlot = -1;
     }
+    if (!v.tail) {
+        clearVoiceBit(e, static_cast<int>(&v - e.voices));
+    } else {
+        clearTailBit(e, static_cast<int>(&v - e.tails));
+    }
     v.active = false;
 }
 
@@ -168,6 +238,7 @@ void finishDeckReader(SDEngine &e, DeckReader &r) noexcept {
         releaseTokenRef(e, r.tokenSlot);
         r.tokenSlot = -1;
     }
+    clearDeckBit(e, static_cast<int>(&r - e.deck.readers));
     r = DeckReader{};
 }
 
@@ -206,7 +277,9 @@ void moveVoiceToTail(SDEngine &e, int idx) noexcept {
     moved.fadeRemaining = std::max(1, declickFrames(e));
     moved.fadeStep = -1.0f / static_cast<float>(moved.fadeRemaining);
     e.tails[t] = moved;
+    setTailBit(e, t);
     src = Voice{};
+    clearVoiceBit(e, idx);
 }
 
 int chooseStealVictim(const SDEngine &e) noexcept {
@@ -287,7 +360,8 @@ void activateVoice(SDEngine &e, uint32_t pad, uint8_t lane, float velocity, floa
             Voice &v = e.voices[i];
             if (!v.active) continue;
             const bool monoHit = mono && v.pad == static_cast<int>(pad);
-            const bool chokeHit = group > 0 && e.pads[v.pad].params.chokeGroup == group;
+            const bool chokeHit = group > 0 && v.pad != static_cast<int>(pad)
+                && e.pads[v.pad].params.chokeGroup == group;
             if (monoHit || chokeHit) moveVoiceToTail(e, i);
         }
     }
@@ -314,6 +388,7 @@ void activateVoice(SDEngine &e, uint32_t pad, uint8_t lane, float velocity, floa
     Voice &v = e.voices[slot];
     v = Voice{};
     v.active = true;
+    setVoiceBit(e, slot);
     v.tail = false;
     v.pad = static_cast<int>(pad);
     v.lane = lane;
@@ -592,6 +667,7 @@ void fireClick(SDEngine &e, float amplitude, bool accent) noexcept {
     }
     ClickVoice &c = e.clicks[slot];
     c.active = true;
+    setClickBit(e, slot);
     c.phase = 0.0;
     c.phaseInc = 2.0 * kPi * (accent ? 1600.0 : 1000.0) / e.sampleRate;
     c.gain = gain;
@@ -953,6 +1029,24 @@ void processDelay(SDEngine &e, float inL, float inR, float &wetL, float &wetR) n
         wetR = 0.0f;
         return;
     }
+    const bool hasInput = std::fabs(inL) > 1e-9f || std::fabs(inR) > 1e-9f;
+    if (!d.awake) {
+        if (!hasInput) {
+            d.delaySamples.next();
+            d.feedback.next();
+            d.toneCoef.next();
+            wetL = 0.0f;
+            wetR = 0.0f;
+            return;
+        }
+        d.awake = true;
+        d.silentSamples = 0;
+        d.clearing = false;
+    }
+    if (hasInput) {
+        d.silentSamples = 0;
+        d.clearing = false;
+    }
     const double ds = d.delaySamples.next();
     const float fb = d.feedback.next();
     const float coef = d.toneCoef.next();
@@ -974,6 +1068,12 @@ void processDelay(SDEngine &e, float inL, float inR, float &wetL, float &wetR) n
     if (d.writeIndex >= cap) d.writeIndex = 0;
     wetL = sanitizeFloat(d.lpL);
     wetR = sanitizeFloat(d.lpR);
+    if (!hasInput && std::fabs(wetL) < 1e-7f && std::fabs(wetR) < 1e-7f) {
+        ++d.silentSamples;
+    } else {
+        d.silentSamples = 0;
+        d.clearing = false;
+    }
 }
 
 void processReverb(SDEngine &e, float inL, float inR, float &wetL, float &wetR) noexcept {
@@ -982,6 +1082,23 @@ void processReverb(SDEngine &e, float inL, float inR, float &wetL, float &wetR) 
         wetL = 0.0f;
         wetR = 0.0f;
         return;
+    }
+    const bool hasInput = std::fabs(inL) > 1e-9f || std::fabs(inR) > 1e-9f;
+    if (!rv.awake) {
+        if (!hasInput) {
+            rv.size.next();
+            rv.dampCoef.next();
+            wetL = 0.0f;
+            wetR = 0.0f;
+            return;
+        }
+        rv.awake = true;
+        rv.silentSamples = 0;
+        rv.clearing = false;
+    }
+    if (hasInput) {
+        rv.silentSamples = 0;
+        rv.clearing = false;
     }
     const float size = rv.size.next();
     const float dampCoef = rv.dampCoef.next();
@@ -1025,23 +1142,110 @@ void processReverb(SDEngine &e, float inL, float inR, float &wetL, float &wetR) 
     }
     ++rv.writeIndex;
     if (rv.writeIndex >= cap) rv.writeIndex = 0;
+    if (!hasInput && std::fabs(wetL) < 1e-7f && std::fabs(wetR) < 1e-7f) {
+        ++rv.silentSamples;
+    } else {
+        rv.silentSamples = 0;
+        rv.clearing = false;
+    }
+}
+
+void maintainFxSleep(SDEngine &e) noexcept {
+    // Incrementally zero stale delay ring slots once active tap has decayed below -140 dBFS.
+    DelayState &d = e.master.delay;
+    if (d.awake && d.lineL && d.lineR && d.capacity > 4) {
+        const int activeWindow = static_cast<int>(std::ceil(
+            std::max(d.delaySamples.value, d.delaySamples.target))) + 256;
+        if (d.silentSamples >= activeWindow) {
+            if (!d.clearing) {
+                d.clearing = true;
+                d.clearCursor = 0;
+            }
+            const int end = std::min(d.capacity, d.clearCursor + 4096);
+            const size_t count = static_cast<size_t>(end - d.clearCursor);
+            std::memset(d.lineL + d.clearCursor, 0, count * sizeof(float));
+            std::memset(d.lineR + d.clearCursor, 0, count * sizeof(float));
+            d.clearCursor = end;
+            if (d.clearCursor >= d.capacity) {
+                d.lpL = 0.0f;
+                d.lpR = 0.0f;
+                d.awake = false;
+                d.clearing = false;
+                d.silentSamples = 0;
+                d.clearCursor = 0;
+            }
+        }
+    }
+
+    // Incrementally zero reverb FDN lines once all 8 bands decay below -140 dBFS.
+    ReverbState &rv = e.master.reverb;
+    if (rv.awake && rv.lines && rv.diffL && rv.diffR && rv.lineCapacity > 0) {
+        const int needSilent = rv.lineCapacity * 2 + 256;
+        if (rv.silentSamples >= needSilent) {
+            bool allQuiet = true;
+            for (int i = 0; i < 8; ++i) {
+                if (std::fabs(rv.lp[i]) >= 1e-7f) {
+                    allQuiet = false;
+                    break;
+                }
+            }
+            if (allQuiet) {
+                if (!rv.clearing) {
+                    rv.clearing = true;
+                    rv.clearCursor = 0;
+                }
+                const int totalLineFloats = rv.lineCapacity * 8;
+                const int end = std::min(totalLineFloats, rv.clearCursor + 4096);
+                std::memset(rv.lines + rv.clearCursor, 0,
+                            static_cast<size_t>(end - rv.clearCursor) * sizeof(float));
+                rv.clearCursor = end;
+                if (rv.clearCursor >= totalLineFloats) {
+                    std::memset(rv.diffL, 0, static_cast<size_t>(rv.diffCapacity * 2) * sizeof(float));
+                    std::memset(rv.diffR, 0, static_cast<size_t>(rv.diffCapacity * 2) * sizeof(float));
+                    for (int i = 0; i < 8; ++i) rv.lp[i] = 0.0f;
+                    rv.awake = false;
+                    rv.clearing = false;
+                    rv.silentSamples = 0;
+                    rv.clearCursor = 0;
+                }
+            }
+        }
+    }
 }
 
 void processDjFilter(SDEngine &e, float &l, float &r) noexcept {
     MasterState &m = e.master;
     const float dj = m.dj.next();
-    if (std::fabs(dj) < 1e-6f && m.dj.remaining == 0) return;
-    const float a = clampf(std::fabs(dj), 0.0f, 1.0f);
-    const bool lowPass = dj < 0.0f;
-    const float cutoffHz = lowPass
-        ? 20000.0f * std::exp2(-a * 9.965784f)
-        : 20.0f * std::exp2(a * 9.965784f);
-    const float g = std::tan(static_cast<float>(kPi) * clampf(cutoffHz, 20.0f,
-                                 static_cast<float>(e.sampleRate * 0.45))
-                             / static_cast<float>(e.sampleRate));
+    if (std::fabs(dj) < 1e-6f && m.dj.remaining == 0) {
+        if (m.djHasState) {
+            m.djSvf = SvfState{};
+            m.djHasState = false;
+        }
+        return;
+    }
+    if (!m.djHasCache || dj != m.djCachedVal) {
+        const float a = clampf(std::fabs(dj), 0.0f, 1.0f);
+        const bool lowPass = dj < 0.0f;
+        const float cutoffHz = lowPass
+            ? 20000.0f * std::exp2(-a * 9.965784f)
+            : 20.0f * std::exp2(a * 9.965784f);
+        m.djCachedG = std::tan(static_cast<float>(kPi) * clampf(cutoffHz, 20.0f,
+                                     static_cast<float>(e.sampleRate * 0.45))
+                                 / static_cast<float>(e.sampleRate));
+        m.djCachedA = a;
+        m.djCachedLowPass = lowPass;
+        m.djCachedVal = dj;
+        m.djHasCache = true;
+    }
+    const float a = m.djCachedA;
+    const bool lowPass = m.djCachedLowPass;
+    const float g = m.djCachedG;
     const float k = 1.41421356f;
     const float a1 = 1.0f / (1.0f + g * (g + k));
     const float in[2] = {sanitizeFloat(l), sanitizeFloat(r)};
+    if (!m.djHasState && std::fabs(in[0]) <= 1e-9f && std::fabs(in[1]) <= 1e-9f) {
+        return;
+    }
     float wet[2];
     for (int ch = 0; ch < 2; ++ch) {
         const float v3 = in[ch] - m.djSvf.ic2[ch];
@@ -1051,6 +1255,9 @@ void processDjFilter(SDEngine &e, float &l, float &r) noexcept {
         m.djSvf.ic2[ch] = clampf(flushDenormal(2.0f * v2 - m.djSvf.ic2[ch]), -32.0f, 32.0f);
         wet[ch] = lowPass ? v2 : (in[ch] - k * v1 - v2);
     }
+    m.djHasState = (std::fabs(m.djSvf.ic1[0]) + std::fabs(m.djSvf.ic2[0])
+                    + std::fabs(m.djSvf.ic1[1]) + std::fabs(m.djSvf.ic2[1])) > 1e-7f;
+    if (!m.djHasState) m.djSvf = SvfState{};
     l = sanitizeFloat(in[0] + (wet[0] - in[0]) * a);
     r = sanitizeFloat(in[1] + (wet[1] - in[1]) * a);
 }
@@ -1065,19 +1272,35 @@ void processCompressor(SDEngine &e, float &l, float &r, float &reduction) noexce
         reduction = 1.0f;
         return;
     }
+    if (a != m.compCachedA) {
+        const float threshold = -24.0f * a;
+        const float ratio = 1.0f + 11.0f * a;
+        const float invRatio = 1.0f - 1.0f / ratio;
+        const float makeUpDb = 0.65f * (-threshold) * invRatio;
+        m.compCachedA = a;
+        m.compCachedThreshold = threshold;
+        m.compCachedInvRatio = invRatio;
+        m.compCachedMakeUp = std::exp2(makeUpDb / 6.020599913f);
+    }
     const float peak = std::max(std::fabs(l), std::fabs(r));
+    if (peak <= 1e-9f && m.compEnvDb <= -119.5f) {
+        m.compEnvDb = -120.0f;
+        m.compReduction = 1.0f;
+        m.compGain = m.compCachedMakeUp;
+        l = 0.0f;
+        r = 0.0f;
+        reduction = 1.0f;
+        return;
+    }
     const float peakDb = 20.0f * std::log10(std::max(peak, 1e-6f));
-    const float threshold = -24.0f * a;
-    const float ratio = 1.0f + 11.0f * a;
     const float coef = peakDb > m.compEnvDb ? m.compAttackCoef : m.compReleaseCoef;
     m.compEnvDb = peakDb + (m.compEnvDb - peakDb) * coef;
-    const float over = std::max(0.0f, m.compEnvDb - threshold);
-    const float redDb = over * (1.0f - 1.0f / ratio);
-    const float reductionGain = clampf(std::exp2(-redDb / 6.020599913f), 0.0f, 1.0f);
-    const float makeUpDb = 0.65f * (-threshold) * (1.0f - 1.0f / ratio);
-    const float makeUp = std::exp2(makeUpDb / 6.020599913f);
+    const float over = std::max(0.0f, m.compEnvDb - m.compCachedThreshold);
+    const float reductionGain = over > 0.0f
+        ? clampf(std::exp2(-(over * m.compCachedInvRatio) / 6.020599913f), 0.0f, 1.0f)
+        : 1.0f;
     m.compReduction = reductionGain;
-    m.compGain = reductionGain * makeUp;
+    m.compGain = reductionGain * m.compCachedMakeUp;
     l = sanitizeFloat(l * m.compGain);
     r = sanitizeFloat(r * m.compGain);
     reduction = reductionGain;
@@ -1090,9 +1313,25 @@ void processLimiter(SDEngine &e, float &l, float &r, float &gainOut) noexcept {
         gainOut = 1.0f;
         return;
     }
+    const float blend = lim.blend.next();
+    const bool active = m.limiterOn || blend > 0.0f;
+    const bool hasInput = std::fabs(l) > 1e-9f || std::fabs(r) > 1e-9f;
+    if (!active && !lim.awake) {
+        lim.active = 0;
+        lim.gain = 1.0f;
+        gainOut = 1.0f;
+        return;
+    }
+    if (!lim.awake && !hasInput && lim.blend.remaining == 0 && lim.gain >= 0.999999f) {
+        gainOut = 1.0f;
+        return;
+    }
+    if (hasInput) {
+        lim.awake = true;
+        lim.silentSamples = 0;
+    }
     const int D = lim.lookahead;
     const int cap = lim.capacity;
-    const float blend = lim.blend.next();
     const uint64_t seq = lim.seq;
     const int idx = static_cast<int>(seq % static_cast<uint64_t>(cap));
 
@@ -1110,7 +1349,6 @@ void processLimiter(SDEngine &e, float &l, float &r, float &gainOut) noexcept {
     const float delayedR = lim.delayR[didx];
 
     float limGain = 1.0f;
-    const bool active = m.limiterOn || blend > 0.0f;
     if (active) {
         if (req < 1.0f) lim.active = D + 1;
         float targetMin = 1.0f;
@@ -1150,6 +1388,16 @@ void processLimiter(SDEngine &e, float &l, float &r, float &gainOut) noexcept {
     }
     lim.seq = seq + 1;
     gainOut = limGain;
+    if (!hasInput && std::fabs(delayedL) <= 1e-9f && std::fabs(delayedR) <= 1e-9f
+        && lim.active == 0 && lim.gain >= 0.999999f && lim.blend.remaining == 0) {
+        ++lim.silentSamples;
+        if (lim.silentSamples > cap + 4) {
+            lim.awake = false;
+            lim.silentSamples = 0;
+        }
+    } else {
+        lim.silentSamples = 0;
+    }
 }
 
 void stopDeckReaders(SDEngine &e) noexcept {
@@ -1183,6 +1431,7 @@ bool startDeckReader(SDEngine &e, double from, double to, bool loop) noexcept {
     DeckReader &r = e.deck.readers[slot];
     r = DeckReader{};
     r.active = true;
+    setDeckBit(e, slot);
     r.fadingOut = false;
     r.loop = loop;
     r.buffer = b;
@@ -1190,7 +1439,9 @@ bool startDeckReader(SDEngine &e, double from, double to, bool loop) noexcept {
     r.to = hi;
     r.pos = 0.0;
     const double L = hi - lo;
-    const double step = clampd(b.sampleRate / e.sampleRate, 1.0 / 16.0, 16.0);
+    const double pitchRatio = e.deck.pitch.target == 0.0f
+        ? 1.0 : std::exp2(static_cast<double>(e.deck.pitch.target) * (1.0 / 12.0));
+    const double step = clampd((b.sampleRate / e.sampleRate) * pitchRatio, 1.0 / 16.0, 16.0);
     r.xfadeFrames = loop ? std::min(step * e.sampleRate * 0.005, L * 0.25) : 0.0;
     r.env = 0.0f;
     r.envStep = 1.0f / static_cast<float>(std::max(1, declickFrames(e)));
@@ -1201,7 +1452,14 @@ bool startDeckReader(SDEngine &e, double from, double to, bool loop) noexcept {
 
 void renderDeckSample(SDEngine &e, float &mixL, float &mixR) noexcept {
     const float deckGain = e.deck.gain.next();
-    for (int i = 0; i < kMaxDeckReaders; ++i) {
+    const float deckPitch = e.deck.pitch.next();
+    if (e.activeDeckMask == 0) return;
+    const double pitchRatio = deckPitch == 0.0f
+        ? 1.0 : std::exp2(static_cast<double>(deckPitch) * (1.0 / 12.0));
+    uint8_t mask = e.activeDeckMask;
+    while (mask) {
+        const int i = __builtin_ctz(mask);
+        mask &= static_cast<uint8_t>(mask - 1);
         DeckReader &r = e.deck.readers[i];
         if (!r.active) continue;
         const float envStep = r.envStep > 0.0f
@@ -1225,7 +1483,7 @@ void renderDeckSample(SDEngine &e, float &mixL, float &mixR) noexcept {
             finishDeckReader(e, r);
             continue;
         }
-        const double step = clampd(r.buffer.sampleRate / e.sampleRate, 1.0 / 16.0, 16.0);
+        const double step = clampd((r.buffer.sampleRate / e.sampleRate) * pitchRatio, 1.0 / 16.0, 16.0);
         float sL = 0.0f;
         float sR = 0.0f;
         if (r.loop && r.xfadeFrames >= 1.0 && r.pos > L - r.xfadeFrames) {
@@ -1680,15 +1938,52 @@ void handleCommand(SDEngine &e, const Command &cmd) noexcept {
         case CmdKind::DeckSetRange: handleDeckSetRange(e, cmd.deckPlay); break;
         case CmdKind::DeckStop: stopDeckReaders(e); break;
         case CmdKind::DeckSetGain: e.deck.gain.setTarget(cmd.deckGain, smoothFrames(e)); break;
+        case CmdKind::DeckSetPitch: e.deck.pitch.setTarget(cmd.deckPitch, smoothFrames(e)); break;
         case CmdKind::Trigger: handleTrigger(e, cmd.perf); break;
         case CmdKind::Release: handleRelease(e, cmd.perf); break;
     }
 }
 
-void processCommands(SDEngine &e) noexcept {
+bool processCommands(SDEngine &e) noexcept {
+    bool any = false;
     Command cmd;
-    while (e.controlRing.pop(cmd)) handleCommand(e, cmd);
-    while (e.midiRing.pop(cmd)) handleCommand(e, cmd);
+    while (e.controlRing.pop(cmd)) {
+        handleCommand(e, cmd);
+        any = true;
+    }
+    while (e.midiRing.pop(cmd)) {
+        handleCommand(e, cmd);
+        any = true;
+    }
+    return any;
+}
+
+inline bool isAudioProcessingSilent(const SDEngine &e) noexcept {
+    return !e.transport.playing
+        && e.activeVoiceMask == 0
+        && !hasActiveTails(e)
+        && e.activeClickMask == 0
+        && e.activeDeckMask == 0
+        && !e.master.delay.awake
+        && !e.master.reverb.awake
+        && !e.master.limiter.awake
+        && !e.master.djHasState;
+}
+
+void skipMasterSmoothers(SDEngine &e, uint32_t frames) noexcept {
+    const int n = static_cast<int>(frames);
+    e.bend.skip(n);
+    e.deck.gain.skip(n);
+    e.deck.pitch.skip(n);
+    e.master.gain.skip(n);
+    e.master.dj.skip(n);
+    e.master.compAmount.skip(n);
+    e.master.delay.delaySamples.skip(n);
+    e.master.delay.feedback.skip(n);
+    e.master.delay.toneCoef.skip(n);
+    e.master.reverb.size.skip(n);
+    e.master.reverb.dampCoef.skip(n);
+    e.master.limiter.blend.skip(n);
 }
 
 void renderOneSample(SDEngine &e, float &outL, float &outR) noexcept {
@@ -1707,7 +2002,10 @@ void renderOneSample(SDEngine &e, float &outL, float &outR) noexcept {
         ? 1.0f : static_cast<float>(std::exp2(static_cast<double>(bendVal) * (1.0 / 12.0)));
 
     VoiceSample s;
-    for (int i = 0; i < kMaxVoices; ++i) {
+    uint64_t vm = e.activeVoiceMask;
+    while (vm) {
+        const int i = __builtin_ctzll(vm);
+        vm &= vm - 1;
         Voice &v = e.voices[i];
         if (!v.active) continue;
         const int pad = v.pad;
@@ -1724,25 +2022,38 @@ void renderOneSample(SDEngine &e, float &outL, float &outR) noexcept {
             if (peak > e.chunkPadPeak[pad]) e.chunkPadPeak[pad] = peak;
         }
     }
-    for (int i = 0; i < kMaxTails; ++i) {
-        Voice &v = e.tails[i];
-        if (!v.active) continue;
-        if (!processVoice(e, v, bendRatio, s)) continue;
-        dryL += s.l;
-        dryR += s.r;
-        delayInL += s.delayL;
-        delayInR += s.delayR;
-        revInL += s.reverbL;
-        revInR += s.reverbR;
+    for (int word = 0; word < 3; ++word) {
+        uint64_t tm = e.activeTailMask[word];
+        const int base = word * 64;
+        while (tm) {
+            const int bit = __builtin_ctzll(tm);
+            tm &= tm - 1;
+            const int i = base + bit;
+            Voice &v = e.tails[i];
+            if (!v.active) continue;
+            if (!processVoice(e, v, bendRatio, s)) continue;
+            dryL += s.l;
+            dryR += s.r;
+            delayInL += s.delayL;
+            delayInR += s.delayR;
+            revInL += s.reverbL;
+            revInR += s.reverbR;
+        }
     }
 
-    for (int i = 0; i < 4; ++i) {
+    uint8_t cm = e.activeClickMask;
+    while (cm) {
+        const int i = __builtin_ctz(cm);
+        cm &= static_cast<uint8_t>(cm - 1);
         ClickVoice &c = e.clicks[i];
         if (!c.active) continue;
         const float click = static_cast<float>(std::sin(c.phase) * c.gain * c.env);
         c.phase += c.phaseInc;
         c.env *= c.decay;
-        if (c.env < 1e-4f) c.active = false;
+        if (c.env < 1e-4f) {
+            c.active = false;
+            clearClickBit(e, i);
+        }
         dryL += click;
         dryR += click;
     }
@@ -1785,12 +2096,23 @@ void renderOneSample(SDEngine &e, float &outL, float &outR) noexcept {
 }
 
 void applyChunkMeters(SDEngine &e, uint32_t frames) noexcept {
+    if (!e.metersNonZero && e.chunkMasterL == 0.0f && e.chunkMasterR == 0.0f
+        && e.chunkMinGain >= 0.9999f) {
+        return;
+    }
     const double sec = static_cast<double>(frames) / e.sampleRate;
     const float decay = static_cast<float>(std::pow(0.1, sec / 0.3));
     e.meterMasterL = std::max(e.meterMasterL * decay, e.chunkMasterL);
     e.meterMasterR = std::max(e.meterMasterR * decay, e.chunkMasterR);
+    if (e.meterMasterL < 1e-6f) e.meterMasterL = 0.0f;
+    if (e.meterMasterR < 1e-6f) e.meterMasterR = 0.0f;
+
+    bool anyNonZero = e.meterMasterL > 0.0f || e.meterMasterR > 0.0f;
     for (int i = 0; i < SD_PAD_COUNT; ++i) {
-        e.meterPadPeak[i] = std::max(e.meterPadPeak[i] * decay, e.chunkPadPeak[i]);
+        float v = std::max(e.meterPadPeak[i] * decay, e.chunkPadPeak[i]);
+        if (v < 1e-6f) v = 0.0f;
+        else anyNonZero = true;
+        e.meterPadPeak[i] = v;
         e.chunkPadPeak[i] = 0.0f;
     }
     const float chunkMin = std::min(e.chunkMinGain, 1.0f);
@@ -1799,11 +2121,16 @@ void applyChunkMeters(SDEngine &e, uint32_t frames) noexcept {
     const bool bypassed = e.master.compAmount.value <= 1e-6f
         && e.master.compAmount.target <= 1e-6f
         && !e.master.limiterOn && e.master.limiter.blend.value <= 1e-6f;
-    if (bypassed) e.meterMinGain = 1.0f;
-    e.meterGainReduction = e.meterMinGain >= 0.9999f
-        ? 0.0f : -20.0f * std::log10(std::max(e.meterMinGain, 1e-4f));
+    if (bypassed || e.meterMinGain >= 0.9999f) {
+        e.meterMinGain = 1.0f;
+        e.meterGainReduction = 0.0f;
+    } else {
+        e.meterGainReduction = -20.0f * std::log10(std::max(e.meterMinGain, 1e-4f));
+        anyNonZero = true;
+    }
     e.chunkMasterL = 0.0f;
     e.chunkMasterR = 0.0f;
+    e.metersNonZero = anyNonZero;
 }
 
 } // namespace
@@ -1822,7 +2149,10 @@ void publishStatus(SDEngine &e) noexcept {
         playhead[i] = -1.0f;
         bestSerial[i] = 0;
     }
-    for (int i = 0; i < kMaxVoices; ++i) {
+    uint64_t vm = e.activeVoiceMask;
+    while (vm) {
+        const int i = __builtin_ctzll(vm);
+        vm &= vm - 1;
         const Voice &v = e.voices[i];
         if (!v.active) continue;
         ++activeVoices;
@@ -1835,8 +2165,10 @@ void publishStatus(SDEngine &e) noexcept {
             }
         }
     }
-    for (int i = 0; i < SD_PAD_COUNT; ++i) {
-        if (e.targets[i].muted) playhead[i] = -1.0f;
+    if (activeVoices > 0) {
+        for (int i = 0; i < SD_PAD_COUNT; ++i) {
+            if (e.targets[i].muted) playhead[i] = -1.0f;
+        }
     }
 
     int beatsLeft = 0;
@@ -1875,25 +2207,80 @@ void publishStatus(SDEngine &e) noexcept {
     s.seq.store(seq + 2, std::memory_order_release);
 }
 
-void renderBlock(SDEngine &e, float *outL, float *outR, uint32_t frames) noexcept {
-    const double clockStart = readClockTicks();
-    processCommands(e);
+void processPendingCommandsOnly(SDEngine &e) noexcept {
+    const bool hadCommands = processCommands(e);
+    e.bend.setTarget(e.bendTarget.load(std::memory_order_relaxed), smoothFrames(e));
+    flushReadyTokens(e);
+    const bool idle = isAudioProcessingSilent(e);
+    e.idleFlag.store(idle, std::memory_order_release);
+    if (hadCommands) {
+        e.statusPublishedIdle = false;
+        publishStatus(e);
+    }
+}
+
+bool isEngineIdle(const SDEngine &e) noexcept {
+    return e.idleFlag.load(std::memory_order_acquire)
+        && e.controlRing.empty()
+        && e.midiRing.empty();
+}
+
+bool renderBlock(SDEngine &e, float *outL, float *outR, uint32_t frames) noexcept {
+    const bool hadCommands = processCommands(e);
     e.bend.setTarget(e.bendTarget.load(std::memory_order_relaxed), smoothFrames(e));
 
+    // Ultra-fast idle path: zero CPU work when completely silent and settled.
+    if (isAudioProcessingSilent(e)) {
+        std::memset(outL, 0, static_cast<size_t>(frames) * sizeof(float));
+        std::memset(outR, 0, static_cast<size_t>(frames) * sizeof(float));
+        skipMasterSmoothers(e, frames);
+        const bool hadMeters = e.metersNonZero;
+        if (hadMeters) applyChunkMeters(e, frames);
+        if (e.tokensDirty) flushReadyTokens(e);
+        if (e.renderLoad > 0.0f) {
+            const double dt = static_cast<double>(frames) / e.sampleRate;
+            const float alpha = static_cast<float>(1.0 - std::exp(-dt / 0.05));
+            e.renderLoad += (0.0f - e.renderLoad) * alpha;
+            if (e.renderLoad < 1e-5f) e.renderLoad = 0.0f;
+        }
+        e.renderedAnyBlock = true;
+        e.idleFlag.store(true, std::memory_order_release);
+        if (hadCommands || hadMeters || e.renderLoad > 0.0f || !e.statusPublishedIdle) {
+            publishStatus(e);
+            e.statusPublishedIdle = !e.metersNonZero && e.renderLoad == 0.0f;
+        }
+        return false;
+    }
+
+    const double clockStart = readClockTicks();
+    e.idleFlag.store(false, std::memory_order_release);
+    e.statusPublishedIdle = false;
+
+    bool anyNonZeroOutput = false;
     uint32_t done = 0;
     while (done < frames) {
         const uint32_t chunk = std::min<uint32_t>(frames - done, kRenderChunkFrames);
-        for (uint32_t i = 0; i < chunk; ++i) {
-            float l = 0.0f;
-            float r = 0.0f;
-            renderOneSample(e, l, r);
-            outL[done + i] = l;
-            outR[done + i] = r;
+        if (isAudioProcessingSilent(e)) {
+            std::memset(outL + done, 0, static_cast<size_t>(chunk) * sizeof(float));
+            std::memset(outR + done, 0, static_cast<size_t>(chunk) * sizeof(float));
+            skipMasterSmoothers(e, chunk);
+            applyChunkMeters(e, chunk);
+            if (e.tokensDirty) flushReadyTokens(e);
+        } else {
+            for (uint32_t i = 0; i < chunk; ++i) {
+                float l = 0.0f;
+                float r = 0.0f;
+                renderOneSample(e, l, r);
+                outL[done + i] = l;
+                outR[done + i] = r;
+            }
+            if (e.chunkMasterL > 0.0f || e.chunkMasterR > 0.0f) anyNonZeroOutput = true;
+            maintainFxSleep(e);
+            applyChunkMeters(e, chunk);
+            if (e.tokensDirty) flushReadyTokens(e);
         }
-        applyChunkMeters(e, chunk);
-        flushReadyTokens(e);
-        publishStatus(e);
         done += chunk;
+        if (done < frames) publishStatus(e);
     }
 
     const double elapsedNs = (readClockTicks() - clockStart) * e.nsPerTick;
@@ -1908,7 +2295,9 @@ void renderBlock(SDEngine &e, float *outL, float *outR, uint32_t frames) noexcep
         const float alpha = static_cast<float>(1.0 - std::exp(-dt / 0.05));
         e.renderLoad += (load - e.renderLoad) * alpha;
     }
+    e.idleFlag.store(isAudioProcessingSilent(e), std::memory_order_release);
     publishStatus(e);
+    return anyNonZeroOutput;
 }
 
 } // namespace sampler

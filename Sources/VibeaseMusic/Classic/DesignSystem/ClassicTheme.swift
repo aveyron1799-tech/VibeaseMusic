@@ -1,16 +1,7 @@
 import SwiftUI
 
-/// Design tokens: color, radius, spacing, layout metrics.
+/// Design tokens: radius, spacing, layout metrics.
 enum ClassicTheme {
-    /// NetEase red, tuned slightly warmer for macOS.
-    static let accent = Color(red: 0.925, green: 0.286, blue: 0.286) // #EC4949
-    static let accentDeep = Color(red: 0.788, green: 0.161, blue: 0.161) // #C92929
-
-    static let accentGradient = LinearGradient(
-        colors: [Color(red: 0.973, green: 0.357, blue: 0.357), accentDeep],
-        startPoint: .topLeading, endPoint: .bottomTrailing
-    )
-
     enum Radius {
         static let badge: CGFloat = 4
         static let small: CGFloat = 6
@@ -50,16 +41,6 @@ enum ClassicAnimation {
 }
 
 extension View {
-    /// Glass background with a graceful material fallback on macOS 15.
-    @ViewBuilder
-    func classicCompatGlass(interactive: Bool = false, in shape: some Shape) -> some View {
-        if #available(macOS 26.0, *) {
-            self.glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
-        } else {
-            self.background(.ultraThinMaterial, in: shape)
-        }
-    }
-
     /// Match the sidebar: show the vertical indicator while scrolling or
     /// hovering over its track, rather than while hovering anywhere in the page.
     func classicHoverScrollIndicators() -> some View {

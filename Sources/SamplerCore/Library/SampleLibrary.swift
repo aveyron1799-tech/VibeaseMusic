@@ -65,12 +65,14 @@ public struct SampleDraft: Sendable {
     public var key: MusicalKey?
     public var tags: [String]
     public var artworkData: Data?
+    /// Explicit offset (seconds) of `region.lowerBound` in the original source, used after cropping.
+    public var sourceOffset: TimeInterval?
 
     public static let handleSeconds: TimeInterval = 3
 
     public init(name: String, source: SourceInfo, buffer: SampleBuffer, region: Range<Int>,
                 slices: [SliceMarker] = [], bpm: Double? = nil, key: MusicalKey? = nil,
-                tags: [String] = [], artworkData: Data? = nil) {
+                tags: [String] = [], artworkData: Data? = nil, sourceOffset: TimeInterval? = nil) {
         self.name = name
         self.source = source
         self.buffer = buffer
@@ -80,6 +82,7 @@ public struct SampleDraft: Sendable {
         self.key = key
         self.tags = tags
         self.artworkData = artworkData
+        self.sourceOffset = sourceOffset
     }
 }
 
@@ -320,7 +323,7 @@ public final class SampleLibrary {
             }
         let pyramid = await WaveformPyramid.build(storedBuffer)
         let overview = pyramid.overview(in: startFrame..<endFrame, count: 96)
-        let sourceOffset = sourceOffsetOverride ?? Double(audibleLower) / buffer.sampleRate
+        let sourceOffset = sourceOffsetOverride ?? draft.sourceOffset ?? Double(audibleLower) / buffer.sampleRate
         var asset = SampleAsset(
             id: id,
             name: draft.name,

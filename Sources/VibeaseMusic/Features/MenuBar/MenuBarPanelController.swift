@@ -133,6 +133,7 @@ final class MenuBarPanelController: NSObject {
         resizeAndPosition(panel: panel)
 
         panel.alphaValue = 0
+        appearanceState.isVisible = true
         panel.orderFrontRegardless()
         panel.makeKey()
         statusItem?.button?.highlight(true)
@@ -149,6 +150,7 @@ final class MenuBarPanelController: NSObject {
     func hide() {
         removeDismissMonitors()
         statusItem?.button?.highlight(false)
+        appearanceState.isVisible = false
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
     }
@@ -388,13 +390,14 @@ private final class ClickThroughHostingView: NSHostingView<AnyView> {
 @Observable
 private final class MenuBarAppearanceState {
     var colorScheme: ColorScheme = .light
+    var isVisible: Bool = false
 }
 
 private struct MenuBarPanelRootView: View {
     let appearanceState: MenuBarAppearanceState
 
     var body: some View {
-        MenuBarPlayerView()
+        MenuBarPlayerView(isPanelVisible: appearanceState.isVisible)
             .environment(PlayerService.shared)
             .environment(AccountStore.shared)
             .environment(SettingsManager.shared)

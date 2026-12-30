@@ -4,6 +4,12 @@ import SwiftUI
 // MARK: - 最近播放
 
 struct ClassicRecentsView: View {
+    private enum TimeRange: String, CaseIterable, Identifiable {
+        case all = "所有时间"
+        case week = "最近一周"
+        var id: String { rawValue }
+    }
+
     @State private var records: [PlayRecordItem] = []
     @State private var week = false
     @State private var isLoading = true
@@ -12,33 +18,36 @@ struct ClassicRecentsView: View {
     @Environment(AccountStore.self) private var account
     @Environment(PlayerService.self) private var player
 
+    private var rangeBinding: Binding<TimeRange> {
+        Binding(
+            get: { week ? .week : .all },
+            set: { week = ($0 == .week) }
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Picker("", selection: $week) {
-                        Text("所有时间").tag(false)
-                        Text("最近一周").tag(true)
+                    LiquidGlassSegmentedPicker(
+                        selection: rangeBinding,
+                        options: TimeRange.allCases,
+                        density: .standard,
+                        useGlassTrack: true
+                    ) { range in
+                        String(localized: String.LocalizationValue(range.rawValue))
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 200)
 
                     Spacer()
 
-                    Button {
+                    LiquidGlassCapsuleButton(
+                        "播放全部",
+                        systemImage: "play.fill",
+                        role: .prominent,
+                        disabled: records.isEmpty
+                    ) {
                         player.play(tracks: records.map(\.song), source: .none)
-                    } label: {
-                        Label("播放全部", systemImage: "play.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(ClassicTheme.accentGradient, in: Capsule())
                     }
-                    .buttonStyle(.classicPressable)
-                    .disabled(records.isEmpty)
-                    .opacity(records.isEmpty ? 0.45 : 1)
                 }
                 .padding(.horizontal, ClassicTheme.Layout.contentInset)
                 .padding(.top, 12)
@@ -118,19 +127,14 @@ struct ClassicCloudView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button {
+                    LiquidGlassCapsuleButton(
+                        "播放全部",
+                        systemImage: "play.fill",
+                        role: .prominent,
+                        disabled: items.isEmpty
+                    ) {
                         player.play(tracks: tracks, source: .cloud)
-                    } label: {
-                        Label("播放全部", systemImage: "play.fill")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(ClassicTheme.accentGradient, in: Capsule())
                     }
-                    .buttonStyle(.classicPressable)
-                    .disabled(items.isEmpty)
-                    .opacity(items.isEmpty ? 0.45 : 1)
                 }
                 .padding(.horizontal, ClassicTheme.Layout.contentInset)
                 .padding(.top, 12)

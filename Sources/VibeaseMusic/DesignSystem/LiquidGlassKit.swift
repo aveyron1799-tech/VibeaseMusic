@@ -796,3 +796,752 @@ struct LiquidGlassPlumpSlider: View {
         }
     }
 }
+
+// MARK: - Behind-Window Native Liquid Glass Surface
+
+/// Behind-window `NSGlassEffectView` (macOS 26+) with `NSVisualEffectView` fallback.
+/// Use `.regular` for high-legibility sheets (Settings / Login) and `.clear` for
+/// floating optical HUD surfaces (Desktop Lyrics).
+struct BehindWindowLiquidGlass: NSViewRepresentable {
+    enum Style {
+        case regular
+        case clear
+    }
+
+    var style: Style = .regular
+    var cornerRadius: CGFloat = 0
+    var isDark: Bool = true
+    var forceAquaAppearance: Bool = false
+    var customTint: NSColor? = nil
+
+    func makeNSView(context: Context) -> NSView {
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            apply(to: glass)
+            return glass
+        } else {
+            let vfx = NSVisualEffectView()
+            vfx.material = style == .clear ? .hudWindow : .popover
+            vfx.blendingMode = .behindWindow
+            vfx.state = .active
+            vfx.wantsLayer = true
+            vfx.layer?.cornerRadius = cornerRadius
+            vfx.layer?.cornerCurve = .continuous
+            vfx.layer?.masksToBounds = cornerRadius > 0
+            return vfx
+        }
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if #available(macOS 26.0, *), let glass = nsView as? NSGlassEffectView {
+            apply(to: glass)
+        } else if let vfx = nsView as? NSVisualEffectView {
+            vfx.layer?.cornerRadius = cornerRadius
+            vfx.layer?.masksToBounds = cornerRadius > 0
+        }
+    }
+
+    @available(macOS 26.0, *)
+    private func apply(to glass: NSGlassEffectView) {
+        glass.style = style == .clear ? .clear : .regular
+        glass.cornerRadius = cornerRadius
+        if forceAquaAppearance {
+            glass.appearance = NSAppearance(named: .aqua)
+        } else {
+            glass.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        }
+        if let customTint {
+            glass.tintColor = customTint
+        } else if style == .clear {
+            glass.tintColor = isDark
+                ? NSColor(white: 0.06, alpha: 0.36)
+                : NSColor(white: 0.08, alpha: 0.34)
+        } else {
+            glass.tintColor = isDark
+                ? NSColor(white: 0.10, alpha: 0.42)
+                : NSColor(white: 0.97, alpha: 0.45)
+        }
+    }
+}
+
+// MARK: - Monochrome Liquid Glass Segmented Picker
+
+/// Shared sliding-crystal-thumb segmented control matching `ClassicSettingsView`,
+/// used across Settings, Search, Collections, Recents, and Artist Albums.
+struct LiquidGlassSegmentedPicker<Option: Hashable & Identifiable>: View {
+    enum Density {
+        case compact
+        case standard
+    }
+
+    @Binding var selection: Option
+    let options: [Option]
+    var density: Density = .standard
+    var useGlassTrack: Bool = false
+    let label: (Option) -> String
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Namespace private var thumbNamespace
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    private var fontSize: CGFloat { density == .compact ? 11.5 : 12.5 }
+    private var horizontalPad: CGFloat { density == .compact ? 10 : 14 }
+    private var verticalPad: CGFloat { density == .compact ? 4.5 : 6 }
+    private var trackPadding: CGFloat { density == .compact ? 2.5 : 3.5 }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options) { option in
+                let selected = selection == option
+                Button {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                        selection = option
+                    }
+                } label: {
+                    Text(label(option))
+                        .font(.system(size: fontSize, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(
+                            isDark
+                                ? Color.white.opacity(selected ? 0.98 : 0.64)
+                                : Color.black.opacity(selected ? 0.92 : 0.56)
+                        )
+                        .padding(.horizontal, horizontalPad)
+                        .padding(.vertical, verticalPad)
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: isDark
+                                                ? [Color.white.opacity(0.24), Color.white.opacity(0.15)]
+                                                : [Color.white.opacity(0.96), Color.white.opacity(0.82)],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        )
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            LinearGradient(
+                                                colors: isDark
+                                                    ? [Color.white.opacity(0.36), Color.white.opacity(0.12)]
+                                                    : [Color.white, Color.white.opacity(0.55)],
+                                                startPoint: .topLeading,
+                                                endPoint: .bottomTrailing
+                                            ),
+                                            lineWidth: 0.75
+                                        )
+                                    )
+                                    .overlay {
+                                        if !isDark {
+                                            Capsule().strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5)
+                                        }
+                                    }
+                                    .shadow(color: .black.opacity(isDark ? 0.24 : 0.07), radius: 5, y: 1.5)
+                                    .matchedGeometryEffect(id: "liquidGlassThumb", in: thumbNamespace)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(trackPadding)
+        .background {
+            if useGlassTrack {
+                ZStack {
+                    ClearLiquidGlassBacking(
+                        cornerRadius: 20,
+                        tint: isDark ? Color(white: 0.08).opacity(0.42) : Color.white.opacity(0.54)
+                    )
+                    Capsule()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: isDark
+                                    ? [.white.opacity(0.22), .white.opacity(0.07)]
+                                    : [.white.opacity(0.95), .white.opacity(0.35)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.75
+                        )
+                    if !isDark {
+                        Capsule().strokeBorder(Color.black.opacity(0.065), lineWidth: 0.5)
+                    }
+                }
+                .clipShape(Capsule())
+                .shadow(color: .black.opacity(isDark ? 0.22 : 0.05), radius: 8, y: 2)
+            } else {
+                Capsule()
+                    .fill(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
+                    .overlay(
+                        Capsule().strokeBorder(
+                            isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
+                            lineWidth: 0.6
+                        )
+                    )
+            }
+        }
+    }
+}
+
+// MARK: - Monochrome Liquid Glass Capsule Action Button
+
+/// Unified achromatic Liquid Glass pill CTA / action button (zero accent color).
+struct LiquidGlassCapsuleButton<LabelContent: View>: View {
+    enum Role {
+        /// Primary elevated luminous crystal pill (e.g. Play All, Login, Create & Add).
+        case prominent
+        /// Quiet secondary crystal pill (e.g. Save, Heartbeat, Load More, Sign Out).
+        case secondary
+        /// Smoked crystal Clear Liquid Glass pill for dark artwork banners.
+        case onDarkMedia
+    }
+
+    enum Size {
+        case compact
+        case regular
+    }
+
+    var role: Role = .secondary
+    var size: Size = .regular
+    var fullWidth: Bool = false
+    var disabled: Bool = false
+    let action: () -> Void
+    @ViewBuilder let label: () -> LabelContent
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var isDark: Bool { role == .onDarkMedia || colorScheme == .dark }
+
+    private var hPad: CGFloat {
+        switch (role, size) {
+        case (.prominent, .regular), (.onDarkMedia, .regular): return 18
+        case (.secondary, .regular): return 14
+        case (_, .compact): return 12
+        }
+    }
+
+    private var vPad: CGFloat {
+        size == .compact ? 5.5 : 8
+    }
+
+    var body: some View {
+        let shape = Capsule()
+        Button(action: action) {
+            label()
+                .font(.system(
+                    size: size == .compact ? 12 : 13,
+                    weight: role == .secondary ? .medium : .semibold
+                ))
+                .foregroundStyle(foregroundColor)
+                .shadow(
+                    color: role == .onDarkMedia ? .black.opacity(0.24) : .clear,
+                    radius: 2,
+                    y: 0.5
+                )
+                .padding(.horizontal, hPad)
+                .padding(.vertical, vPad)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+                .background { backing(shape: shape) }
+                .clipShape(shape)
+                .overlay { borderOverlay(shape: shape) }
+                .shadow(
+                    color: .black.opacity(shadowOpacity),
+                    radius: isHovering && !disabled ? 9 : 6,
+                    y: isHovering && !disabled ? 3 : 2
+                )
+                .contentShape(shape)
+        }
+        .buttonStyle(GlassPressStyle(pressScale: 0.96, pressedOpacity: 0.84))
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.14)) { isHovering = hovering }
+        }
+    }
+
+    private var foregroundColor: Color {
+        if role == .onDarkMedia {
+            return .white.opacity(0.96)
+        }
+        if isDark {
+            return .white.opacity(role == .prominent ? 0.98 : 0.88)
+        } else {
+            return .black.opacity(role == .prominent ? 0.92 : 0.82)
+        }
+    }
+
+    private var shadowOpacity: Double {
+        if disabled { return 0 }
+        switch role {
+        case .prominent: return isDark ? 0.28 : 0.08
+        case .secondary: return isDark ? 0.16 : 0.045
+        case .onDarkMedia: return 0.28
+        }
+    }
+
+    @ViewBuilder
+    private func backing(shape: Capsule) -> some View {
+        switch role {
+        case .onDarkMedia:
+            ZStack {
+                ClearLiquidGlassBacking(
+                    cornerRadius: 20,
+                    tint: Color(white: 0.08).opacity(isHovering && !disabled ? 0.34 : 0.44),
+                    interactive: true
+                )
+                LinearGradient(
+                    stops: [
+                        .init(color: .white.opacity(isHovering && !disabled ? 0.20 : 0.14), location: 0.0),
+                        .init(color: .white.opacity(0.04), location: 0.35),
+                        .init(color: .clear, location: 0.65),
+                        .init(color: .white.opacity(0.06), location: 1.0),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            }
+        case .prominent:
+            shape.fill(
+                LinearGradient(
+                    colors: isDark
+                        ? [
+                            Color.white.opacity(isHovering && !disabled ? 0.30 : 0.23),
+                            Color.white.opacity(isHovering && !disabled ? 0.19 : 0.14),
+                        ]
+                        : [
+                            Color.white.opacity(isHovering && !disabled ? 1.0 : 0.96),
+                            Color.white.opacity(isHovering && !disabled ? 0.92 : 0.86),
+                        ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+        case .secondary:
+            shape.fill(
+                LinearGradient(
+                    colors: isDark
+                        ? [
+                            Color.white.opacity(isHovering && !disabled ? 0.18 : 0.11),
+                            Color.white.opacity(isHovering && !disabled ? 0.11 : 0.065),
+                        ]
+                        : [
+                            Color.white.opacity(isHovering && !disabled ? 0.92 : 0.74),
+                            Color.white.opacity(isHovering && !disabled ? 0.78 : 0.58),
+                        ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func borderOverlay(shape: Capsule) -> some View {
+        ZStack {
+            if role == .onDarkMedia {
+                shape.strokeBorder(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0.56), location: 0.0),
+                            .init(color: .white.opacity(0.16), location: 0.34),
+                            .init(color: .white.opacity(0.10), location: 0.66),
+                            .init(color: .white.opacity(0.36), location: 1.0),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.85
+                )
+            } else {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: isDark
+                            ? [
+                                .white.opacity(role == .prominent ? 0.42 : 0.24),
+                                .white.opacity(role == .prominent ? 0.12 : 0.07),
+                            ]
+                            : [.white, .white.opacity(0.45)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: role == .prominent ? 0.85 : 0.75
+                )
+                if !isDark {
+                    shape.strokeBorder(
+                        Color.black.opacity(role == .prominent ? 0.10 : 0.075),
+                        lineWidth: 0.5
+                    )
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+extension LiquidGlassCapsuleButton where LabelContent == Text {
+    init(
+        _ title: LocalizedStringKey,
+        role: Role = .secondary,
+        size: Size = .regular,
+        fullWidth: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.init(role: role, size: size, fullWidth: fullWidth, disabled: disabled, action: action) {
+            Text(title)
+        }
+    }
+}
+
+extension LiquidGlassCapsuleButton where LabelContent == Label<Text, Image> {
+    init(
+        _ title: LocalizedStringKey,
+        systemImage: String,
+        role: Role = .secondary,
+        size: Size = .regular,
+        fullWidth: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.init(role: role, size: size, fullWidth: fullWidth, disabled: disabled, action: action) {
+            Label(title, systemImage: systemImage)
+        }
+    }
+}
+
+// MARK: - Monochrome Liquid Glass Category Chip Style
+
+struct LiquidGlassChipButtonStyle: ButtonStyle {
+    var isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        BodyView(configuration: configuration, isSelected: isSelected)
+    }
+
+    private struct BodyView: View {
+        let configuration: Configuration
+        let isSelected: Bool
+
+        @Environment(\.colorScheme) private var colorScheme
+        @State private var isHovering = false
+
+        private var isDark: Bool { colorScheme == .dark }
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(foreground)
+                .padding(.horizontal, 12.5)
+                .padding(.vertical, 6)
+                .background {
+                    if isSelected {
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: isDark
+                                        ? [Color.white.opacity(0.24), Color.white.opacity(0.14)]
+                                        : [Color.white.opacity(0.96), Color.white.opacity(0.84)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    LinearGradient(
+                                        colors: isDark
+                                            ? [.white.opacity(0.38), .white.opacity(0.12)]
+                                            : [.white, .white.opacity(0.55)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ),
+                                    lineWidth: 0.8
+                                )
+                            )
+                            .overlay {
+                                if !isDark {
+                                    Capsule().strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5)
+                                }
+                            }
+                            .shadow(color: .black.opacity(isDark ? 0.24 : 0.07), radius: 5, y: 1.5)
+                    } else {
+                        Capsule()
+                            .fill(
+                                isDark
+                                    ? Color.white.opacity(isHovering ? 0.13 : 0.065)
+                                    : Color.black.opacity(isHovering ? 0.075 : 0.042)
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    isDark
+                                        ? Color.white.opacity(isHovering ? 0.20 : 0.10)
+                                        : Color.black.opacity(isHovering ? 0.09 : 0.05),
+                                    lineWidth: 0.55
+                                )
+                            )
+                    }
+                }
+                .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+                .opacity(configuration.isPressed ? 0.82 : 1.0)
+                .animation(.spring(response: 0.22, dampingFraction: 0.78), value: configuration.isPressed)
+                .animation(.easeOut(duration: 0.15), value: isHovering)
+                .animation(.spring(response: 0.26, dampingFraction: 0.84), value: isSelected)
+                .onUnoccludedHover { isHovering = $0 }
+        }
+
+        private var foreground: Color {
+            if isDark {
+                return .white.opacity(isSelected ? 0.98 : (isHovering ? 0.90 : 0.72))
+            } else {
+                return .black.opacity(isSelected ? 0.92 : (isHovering ? 0.84 : 0.66))
+            }
+        }
+    }
+}
+
+// MARK: - Floating Circular Clear Liquid Glass Button
+
+/// True Clear Liquid Glass circular button with diagonal catch-light,
+/// `DualSpecularRim`, and `GlassPressStyle` (used for toolbar chrome,
+/// shelf pagers, artwork play overlays, and artist hero actions).
+struct LiquidGlassCircleButton: View {
+    enum Tone {
+        case adaptive
+        case crystal
+    }
+
+    let systemName: String
+    var iconSize: CGFloat = 13
+    var weight: Font.Weight = .medium
+    var diameter: CGFloat = 30
+    var iconOffset: CGSize = .zero
+    var tone: Tone = .adaptive
+    var prominent: Bool = false
+    var disabled: Bool = false
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovering = false
+
+    private var isDark: Bool { tone == .crystal || colorScheme == .dark }
+
+    private var tint: Color {
+        if tone == .crystal {
+            if prominent {
+                return Color.white.opacity(isHovering && !disabled ? 0.24 : 0.16)
+            }
+            return Color(white: 0.08).opacity(isHovering && !disabled ? 0.32 : 0.44)
+        }
+        return isDark
+            ? Color(white: 0.10).opacity(isHovering && !disabled ? 0.38 : 0.50)
+            : Color.white.opacity(isHovering && !disabled ? 0.78 : 0.60)
+    }
+
+    var body: some View {
+        let radius = diameter / 2
+        let shape = Circle()
+
+        Button(action: action) {
+            ZStack {
+                ClearLiquidGlassBacking(cornerRadius: radius, tint: tint, interactive: true)
+                    .clipShape(shape)
+
+                LinearGradient(
+                    stops: [
+                        .init(color: .white.opacity(isDark ? (prominent ? 0.22 : 0.12) : 0.52), location: 0.0),
+                        .init(color: .white.opacity(isDark ? 0.03 : 0.14), location: 0.32),
+                        .init(color: .clear, location: 0.62),
+                        .init(color: .white.opacity(isDark ? 0.06 : 0.18), location: 1.0),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .clipShape(shape)
+                .allowsHitTesting(false)
+
+                DualSpecularRim(
+                    cornerRadius: radius,
+                    tone: tone == .crystal ? .crystal : .adaptive(colorScheme)
+                )
+
+                Image(systemName: systemName)
+                    .font(.system(size: iconSize, weight: weight))
+                    .foregroundStyle(
+                        isDark
+                            ? Color.white.opacity(disabled ? 0.32 : (prominent ? 0.98 : 0.92))
+                            : Color.black.opacity(disabled ? 0.28 : 0.80)
+                    )
+                    .shadow(color: isDark ? .black.opacity(0.26) : .clear, radius: 2.5, y: 1)
+                    .offset(iconOffset)
+            }
+            .frame(width: diameter, height: diameter)
+            .shadow(
+                color: .black.opacity(isDark ? (prominent ? 0.32 : 0.24) : 0.08),
+                radius: prominent ? 12 : 6,
+                y: prominent ? 4 : 2
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(GlassPressStyle(pressScale: 0.90, pressedOpacity: 0.80))
+        .disabled(disabled)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering }
+        }
+    }
+}
+
+// MARK: - Deterministic Crystal Card Surface (Cross-Display Consistent)
+
+/// Neutral crystal card surface matching `ClassicFeatureCard` and `ClassicPanelGlassSurface`
+/// so cards remain optically crisp across primary/secondary displays and active/inactive windows.
+struct LiquidGlassCardSurface: View {
+    let cornerRadius: CGFloat
+    var isHovering: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let isDark = colorScheme == .dark
+
+        ZStack {
+            shape.fill(
+                LinearGradient(
+                    stops: isDark
+                        ? [
+                            .init(color: Color(white: isHovering ? 0.175 : 0.145).opacity(0.88), location: 0.0),
+                            .init(color: Color(white: isHovering ? 0.135 : 0.112).opacity(0.88), location: 1.0),
+                        ]
+                        : [
+                            .init(color: Color.white.opacity(isHovering ? 0.96 : 0.86), location: 0.0),
+                            .init(color: Color(white: 0.965).opacity(isHovering ? 0.92 : 0.80), location: 1.0),
+                        ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+
+            LinearGradient(
+                stops: [
+                    .init(color: .white.opacity(isDark ? 0.055 : 0.36), location: 0.0),
+                    .init(color: .white.opacity(isDark ? 0.015 : 0.10), location: 0.28),
+                    .init(color: .clear, location: 0.56),
+                    .init(color: .white.opacity(isDark ? 0.025 : 0.14), location: 1.0),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .clipShape(shape)
+        }
+        .overlay(DualSpecularRim(cornerRadius: cornerRadius, tone: .adaptive(colorScheme)))
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Glass Input Pill Backing
+
+struct LiquidGlassInputCapsule: View {
+    var isFocused: Bool = false
+    var useLiveGlass: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let shape = Capsule()
+        ZStack {
+            if useLiveGlass {
+                ClearLiquidGlassBacking(
+                    cornerRadius: 16,
+                    tint: isDark
+                        ? Color(white: 0.08).opacity(isFocused ? 0.42 : 0.52)
+                        : Color.white.opacity(isFocused ? 0.82 : 0.64)
+                )
+                .clipShape(shape)
+            } else {
+                shape.fill(
+                    isDark
+                        ? Color.white.opacity(isFocused ? 0.14 : 0.08)
+                        : Color.white.opacity(isFocused ? 0.92 : 0.72)
+                )
+            }
+
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: isDark
+                        ? [.white.opacity(isFocused ? 0.38 : 0.22), .white.opacity(0.08)]
+                        : [.white.opacity(0.96), .white.opacity(0.40)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.8
+            )
+
+            if !isDark {
+                shape.strokeBorder(Color.black.opacity(isFocused ? 0.14 : 0.075), lineWidth: 0.5)
+            }
+        }
+        .shadow(color: .black.opacity(isDark ? 0.20 : 0.05), radius: isFocused ? 7 : 4, y: 1.5)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Liquid Glass List Row Backdrop
+
+struct LiquidGlassRowBackdrop: View {
+    var cornerRadius: CGFloat = 10
+    var isActive: Bool = false
+    var isHovering: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        ZStack {
+            if isActive {
+                shape
+                    .fill(
+                        LinearGradient(
+                            colors: isDark
+                                ? [Color.white.opacity(isHovering ? 0.15 : 0.11), Color.white.opacity(isHovering ? 0.09 : 0.065)]
+                                : [Color.white.opacity(0.86), Color.white.opacity(0.68)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .overlay(
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: isDark
+                                    ? [.white.opacity(0.20), .white.opacity(0.06)]
+                                    : [.white, .white.opacity(0.45)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 0.65
+                        )
+                    )
+                    .overlay {
+                        if !isDark {
+                            shape.strokeBorder(Color.black.opacity(0.055), lineWidth: 0.5)
+                        }
+                    }
+            } else if isHovering {
+                shape
+                    .fill(isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.045))
+                    .overlay(
+                        shape.strokeBorder(
+                            isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.04),
+                            lineWidth: 0.5
+                        )
+                    )
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}

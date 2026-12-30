@@ -14,6 +14,7 @@ struct ClassicAlbumDetailView: View {
 
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ScrollView {
@@ -105,11 +106,26 @@ struct ClassicAlbumDetailView: View {
     }
 
     private func header(_ album: AlbumDetail) -> some View {
-        HStack(alignment: .bottom, spacing: 24) {
+        let isDark = colorScheme == .dark
+        let coverShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
+        return HStack(alignment: .bottom, spacing: 24) {
             CachedAsyncImage(url: album.picUrl?.resizedImageURL(512))
                 .frame(width: 200, height: 200)
-                .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.large, style: .continuous))
-                .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
+                .clipShape(coverShape)
+                .overlay(
+                    coverShape.strokeBorder(
+                        LinearGradient(
+                            colors: isDark
+                                ? [.white.opacity(0.30), .white.opacity(0.08)]
+                                : [.white.opacity(0.92), .black.opacity(0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.75
+                    )
+                )
+                .shadow(color: .black.opacity(isDark ? 0.34 : 0.16), radius: 18, y: 8)
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(album.subType?.isEmpty == false ? album.subType! : String(localized: "专辑"))
@@ -122,9 +138,14 @@ struct ClassicAlbumDetailView: View {
 
                 if let artist = album.artist {
                     NavigationLink(value: Destination.artist(artist.id)) {
-                        Text(artist.name)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(ClassicTheme.accent)
+                        HStack(spacing: 4) {
+                            Text(artist.name)
+                                .font(.system(size: 14, weight: .semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .foregroundStyle(.primary.opacity(0.86))
                     }
                     .buttonStyle(.plain)
                 }
@@ -159,31 +180,18 @@ struct ClassicAlbumDetailView: View {
                 Spacer(minLength: 4)
 
                 HStack(spacing: 10) {
-                    Button {
+                    LiquidGlassCapsuleButton("播放", systemImage: "play.fill", role: .prominent) {
                         player.play(tracks: tracks, source: .album(albumID))
-                    } label: {
-                        Label("播放", systemImage: "play.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 8)
-                            .background(ClassicTheme.accentGradient, in: Capsule())
-                            .shadow(color: ClassicTheme.accent.opacity(0.3), radius: 6, y: 2)
                     }
-                    .buttonStyle(.classicPressable)
 
                     if account.isLoggedIn {
-                        Button {
+                        LiquidGlassCapsuleButton(
+                            isSubscribed ? "已收藏" : "收藏",
+                            systemImage: isSubscribed ? "checkmark" : "plus",
+                            role: .secondary
+                        ) {
                             toggleSubscribe()
-                        } label: {
-                            Label(isSubscribed ? String(localized: "已收藏") : String(localized: "收藏"),
-                                  systemImage: isSubscribed ? "checkmark" : "plus")
-                                .font(.system(size: 13, weight: .medium))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(.primary.opacity(0.06), in: Capsule())
                         }
-                        .buttonStyle(.classicPressable)
                     }
                 }
             }

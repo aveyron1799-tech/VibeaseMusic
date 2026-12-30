@@ -117,7 +117,9 @@ struct ClassicPlaylistDetailView: View {
     @State private var model: PlaylistDetailViewModel
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showFullDescription = false
+    @FocusState private var filterFocused: Bool
 
     init(playlistID: Int, isLikedList: Bool = false) {
         self.playlistID = playlistID
@@ -180,11 +182,26 @@ struct ClassicPlaylistDetailView: View {
     // MARK: - Header
 
     private func header(_ detail: PlaylistDetail) -> some View {
-        HStack(alignment: .bottom, spacing: 24) {
+        let isDark = colorScheme == .dark
+        let coverShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+
+        return HStack(alignment: .bottom, spacing: 24) {
             CachedAsyncImage(url: detail.coverImgUrl?.resizedImageURL(512))
                 .frame(width: 200, height: 200)
-                .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.large, style: .continuous))
-                .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
+                .clipShape(coverShape)
+                .overlay(
+                    coverShape.strokeBorder(
+                        LinearGradient(
+                            colors: isDark
+                                ? [.white.opacity(0.30), .white.opacity(0.08)]
+                                : [.white.opacity(0.92), .black.opacity(0.08)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.75
+                    )
+                )
+                .shadow(color: .black.opacity(isDark ? 0.34 : 0.16), radius: 18, y: 8)
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(isLikedList ? String(localized: "我喜欢的音乐") : String(localized: "歌单"))
@@ -245,53 +262,34 @@ struct ClassicPlaylistDetailView: View {
     private func actionRow(_ detail: PlaylistDetail) -> some View {
         let subscribed = model.isSubscribed
         return HStack(spacing: 10) {
-            Button {
+            LiquidGlassCapsuleButton("播放全部", systemImage: "play.fill", role: .prominent) {
                 player.play(tracks: playable, source: .playlist(playlistID))
-            } label: {
-                Label("播放全部", systemImage: "play.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 8)
-                    .background(ClassicTheme.accentGradient, in: Capsule())
-                    .shadow(color: ClassicTheme.accent.opacity(0.3), radius: 6, y: 2)
             }
-            .buttonStyle(.classicPressable)
 
             if isLikedList {
-                Button {
+                LiquidGlassCapsuleButton("心动模式", systemImage: "heart.circle", role: .secondary) {
                     startHeartbeat()
-                } label: {
-                    Label("心动模式", systemImage: "heart.circle")
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.primary.opacity(0.06), in: Capsule())
                 }
-                .buttonStyle(.classicPressable)
             } else if !isOwnPlaylist, account.isLoggedIn {
-                Button {
+                LiquidGlassCapsuleButton(
+                    subscribed ? "已收藏" : "收藏",
+                    systemImage: subscribed ? "checkmark" : "plus",
+                    role: .secondary
+                ) {
                     toggleSubscribe(subscribed: subscribed)
-                } label: {
-                    Label(subscribed ? String(localized: "已收藏") : String(localized: "收藏"),
-                          systemImage: subscribed ? "checkmark" : "plus")
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(.primary.opacity(0.06), in: Capsule())
                 }
-                .buttonStyle(.classicPressable)
             }
 
             Spacer()
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                 TextField("搜索歌单内歌曲", text: Bindable(model).filter)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
+                    .focused($filterFocused)
                     .frame(width: 130)
                 if !model.filter.isEmpty {
                     Button {
@@ -305,9 +303,10 @@ struct ClassicPlaylistDetailView: View {
                     .help("清空")
                 }
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 11)
             .padding(.vertical, 6)
-            .background(.primary.opacity(0.05), in: Capsule())
+            .background { LiquidGlassInputCapsule(isFocused: filterFocused) }
+            .animation(ClassicAnimation.quick, value: filterFocused)
         }
     }
 

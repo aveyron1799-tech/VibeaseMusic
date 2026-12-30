@@ -46,6 +46,8 @@ extension EnvironmentValues {
     @Entry var openLogin = OpenLoginAction.empty
     /// Leading safe-area inset reserved for the floating Clear Liquid Glass sidebar.
     @Entry var classicSidebarLeadingInset: CGFloat = 0
+    /// Top safe-area inset reserved for the in-window full-screen top bar when the system toolbar is hidden.
+    @Entry var classicTopBarInset: CGFloat = 0
     /// True while the user is actively dragging the sidebar resize handle (disables spring lag).
     @Entry var classicSidebarResizing: Bool = false
 }
@@ -61,6 +63,7 @@ struct ClassicSuppressTopFadeKey: PreferenceKey {
 
 struct ClassicPlayerChromeModifier: ViewModifier {
     @Environment(PlayerService.self) private var player
+    @Environment(\.classicTopBarInset) private var topBarInset
 
     func body(content: Content) -> some View {
         content
@@ -84,7 +87,7 @@ struct ClassicPlayerChromeModifier: ViewModifier {
                     ClassicQueuePanel()
                 }
             }
-            .padding(.top, 12)
+            .padding(.top, topBarInset + 12)
             .padding(.bottom, ClassicTheme.Layout.playerBarHeight + 20)
             .padding(.trailing, 16)
             .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -94,11 +97,13 @@ struct ClassicPlayerChromeModifier: ViewModifier {
 
 struct ClassicSidebarContentInsetModifier: ViewModifier {
     @Environment(\.classicSidebarLeadingInset) private var sidebarLeadingInset
+    @Environment(\.classicTopBarInset) private var topBarInset
     @Environment(\.classicSidebarResizing) private var isResizing
 
     func body(content: Content) -> some View {
         content
             .safeAreaPadding(.leading, sidebarLeadingInset)
+            .safeAreaPadding(.top, topBarInset)
             .animation(isResizing ? nil : .spring(response: 0.26, dampingFraction: 0.90), value: sidebarLeadingInset)
     }
 }

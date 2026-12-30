@@ -8,6 +8,7 @@ struct ClassicDailySongsView: View {
 
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ScrollView {
@@ -44,12 +45,15 @@ struct ClassicDailySongsView: View {
     }
 
     private var header: some View {
-        ZStack(alignment: .bottomLeading) {
+        let radius: CGFloat = 20
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+
+        return ZStack(alignment: .bottomLeading) {
             CachedAsyncImage(url: tracks.first?.album.picUrl?.resizedImageURL(1024))
                 .frame(height: 220)
                 .frame(maxWidth: .infinity)
                 .clipped()
-            LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.72)],
+            LinearGradient(colors: [.black.opacity(0.18), .black.opacity(0.74)],
                            startPoint: .top, endPoint: .bottom)
 
             HStack(alignment: .bottom) {
@@ -65,31 +69,31 @@ struct ClassicDailySongsView: View {
                         .font(.system(size: 30, weight: .bold))
                     Text("根据你的音乐口味 · 每天 6:00 更新")
                         .font(.system(size: 12))
-                        .opacity(0.7)
+                        .opacity(0.74)
                 }
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
 
                 Spacer()
 
-                Button {
+                LiquidGlassCapsuleButton(
+                    "播放全部",
+                    systemImage: "play.fill",
+                    role: .onDarkMedia,
+                    disabled: tracks.isEmpty
+                ) {
                     player.play(tracks: tracks, source: .daily)
-                } label: {
-                    Label("播放全部", systemImage: "play.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 9)
-                        .background(ClassicTheme.accentGradient, in: Capsule())
-                        .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
                 }
-                .buttonStyle(.classicPressable)
-                .disabled(tracks.isEmpty)
-                .opacity(tracks.isEmpty ? 0.45 : 1)
             }
-            .padding(20)
+            .padding(22)
         }
-        .clipShape(RoundedRectangle(cornerRadius: ClassicTheme.Radius.large, style: .continuous))
+        .clipShape(shape)
+        .overlay(DualSpecularRim(cornerRadius: radius, tone: .adaptive(colorScheme)))
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.30 : 0.10),
+            radius: 14,
+            y: 5
+        )
     }
 
     private static let dateFormatter: DateFormatter = {

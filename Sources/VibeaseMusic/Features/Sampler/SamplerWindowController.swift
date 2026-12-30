@@ -64,6 +64,21 @@ final class SamplerWindowController: NSObject, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) { keyboard?.releaseAll() }
 
+    func windowDidMiniaturize(_ notification: Notification) {
+        session?.suspendIdleEngineIfPossible()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              !window.occlusionState.contains(.visible) else { return }
+        session?.suspendIdleEngineIfPossible()
+    }
+
+    func window(_ window: NSWindow,
+                willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
+        [.fullScreen, .autoHideMenuBar]
+    }
+
     func windowWillClose(_ notification: Notification) {
         keyboard?.releaseAll()
         session?.deactivate()

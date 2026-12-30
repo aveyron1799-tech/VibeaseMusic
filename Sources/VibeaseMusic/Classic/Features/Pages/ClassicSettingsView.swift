@@ -19,7 +19,7 @@ struct ClassicSettingsView: View {
         ZStack {
             // 1. Behind-window Regular Liquid Glass for crisp legibility on both
             // active primary displays and inactive secondary displays
-            SettingsBehindWindowGlass(isDark: isDark)
+            BehindWindowLiquidGlass(style: .regular, isDark: isDark)
                 .ignoresSafeArea()
 
             // 2. Soft neutral readability veil so busy windows behind Settings
@@ -109,6 +109,7 @@ struct ClassicSettingsView: View {
                 LiquidGlassSegmentedPicker(
                     selection: settings.appearance,
                     options: AppAppearance.allCases,
+                    density: .compact,
                     label: \.displayName
                 )
             }
@@ -147,7 +148,7 @@ struct ClassicSettingsView: View {
                     Text(cacheSize)
                         .font(.system(size: 12, weight: .regular).monospacedDigit())
                         .foregroundStyle(isDark ? Color.white.opacity(0.60) : Color.black.opacity(0.52))
-                    LiquidGlassActionButton(title: "清除缓存") {
+                    LiquidGlassCapsuleButton("清除缓存", role: .secondary, size: .compact) {
                         clearCache()
                     }
                 }
@@ -165,7 +166,7 @@ struct ClassicSettingsView: View {
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(isDark ? Color.white.opacity(0.86) : Color.black.opacity(0.78))
                             .lineLimit(1)
-                        LiquidGlassActionButton(title: "退出登录") {
+                        LiquidGlassCapsuleButton("退出登录", role: .secondary, size: .compact) {
                             Task { await AccountStore.shared.logout() }
                         }
                     }
@@ -253,43 +254,6 @@ struct ClassicSettingsView: View {
             cacheSize = String(localized: "0 字节")
             ToastCenter.shared.show(String(localized: "缓存已清除"))
         }
-    }
-}
-
-// MARK: - Behind-Window Regular Liquid Glass (High-Legibility Frosted Refraction)
-
-private struct SettingsBehindWindowGlass: NSViewRepresentable {
-    let isDark: Bool
-
-    func makeNSView(context: Context) -> NSView {
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            apply(to: glass)
-            return glass
-        } else {
-            let vfx = NSVisualEffectView()
-            vfx.material = .popover
-            vfx.blendingMode = .behindWindow
-            vfx.state = .active
-            return vfx
-        }
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        if #available(macOS 26.0, *), let glass = nsView as? NSGlassEffectView {
-            apply(to: glass)
-        }
-    }
-
-    @available(macOS 26.0, *)
-    private func apply(to glass: NSGlassEffectView) {
-        // `.regular` diffuses sharp text/art from windows behind the Settings sheet
-        // so the primary display matches the calm readability of secondary displays.
-        glass.style = .regular
-        glass.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        glass.tintColor = isDark
-            ? NSColor(white: 0.10, alpha: 0.42)
-            : NSColor(white: 0.97, alpha: 0.45)
     }
 }
 
@@ -522,81 +486,6 @@ private struct LiquidGlassToggle: View {
     }
 }
 
-/// Monochrome Liquid Glass segmented control with sliding crystal thumb.
-private struct LiquidGlassSegmentedPicker<Option: Hashable & Identifiable>: View {
-    @Binding var selection: Option
-    let options: [Option]
-    let label: (Option) -> String
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Namespace private var thumbNamespace
-
-    private var isDark: Bool { colorScheme == .dark }
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(options) { option in
-                let selected = selection == option
-                Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                        selection = option
-                    }
-                } label: {
-                    Text(label(option))
-                        .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(
-                            isDark
-                                ? Color.white.opacity(selected ? 0.98 : 0.62)
-                                : Color.black.opacity(selected ? 0.92 : 0.56)
-                        )
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4.5)
-                        .background {
-                            if selected {
-                                Capsule()
-                                    .fill(
-                                        LinearGradient(
-                                            colors: isDark
-                                                ? [Color.white.opacity(0.24), Color.white.opacity(0.15)]
-                                                : [Color.white.opacity(0.95), Color.white.opacity(0.80)],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .overlay(
-                                        Capsule().strokeBorder(
-                                            isDark ? Color.white.opacity(0.36) : Color.white,
-                                            lineWidth: 0.75
-                                        )
-                                    )
-                                    .overlay {
-                                        if !isDark {
-                                            Capsule().strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5)
-                                        }
-                                    }
-                                    .shadow(color: .black.opacity(isDark ? 0.22 : 0.07), radius: 4, y: 1.5)
-                                    .matchedGeometryEffect(id: "thumb", in: thumbNamespace)
-                            }
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(2.5)
-        .background {
-            Capsule()
-                .fill(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.055))
-                .overlay(
-                    Capsule().strokeBorder(
-                        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
-                        lineWidth: 0.6
-                    )
-                )
-        }
-    }
-}
-
 /// Monochrome Liquid Glass dropdown menu picker.
 private struct LiquidGlassMenuPicker<Option: Hashable & Identifiable>: View {
     @Binding var selection: Option
@@ -657,52 +546,6 @@ private struct LiquidGlassMenuPicker<Option: Hashable & Identifiable>: View {
                 .shadow(color: .black.opacity(isDark ? 0.18 : 0.05), radius: 4, y: 1.5)
         }
         .contentShape(Capsule())
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) { isHovering = hovering }
-        }
-    }
-}
-
-/// Monochrome Liquid Glass capsule action button.
-private struct LiquidGlassActionButton: View {
-    let title: LocalizedStringKey
-    let action: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isHovering = false
-
-    private var isDark: Bool { colorScheme == .dark }
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isDark ? Color.white.opacity(0.92) : Color.black.opacity(0.84))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5.5)
-                .background {
-                    Capsule()
-                        .fill(
-                            isDark
-                                ? Color.white.opacity(isHovering ? 0.20 : 0.12)
-                                : Color.white.opacity(isHovering ? 0.96 : 0.76)
-                        )
-                        .overlay(
-                            Capsule().strokeBorder(
-                                isDark ? Color.white.opacity(0.30) : Color.white,
-                                lineWidth: 0.75
-                            )
-                        )
-                        .overlay {
-                            if !isDark {
-                                Capsule().strokeBorder(Color.black.opacity(0.08), lineWidth: 0.5)
-                            }
-                        }
-                        .shadow(color: .black.opacity(isDark ? 0.18 : 0.05), radius: 4, y: 1.5)
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(GlassPressStyle(pressScale: 0.96, pressedOpacity: 0.82))
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) { isHovering = hovering }
         }

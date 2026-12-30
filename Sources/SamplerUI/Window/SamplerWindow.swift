@@ -18,10 +18,11 @@ public enum SamplerWindow {
         window.contentMinSize = SK.minWindow
         window.collectionBehavior.insert(.fullScreenPrimary)
         // An empty toolbar gives the title bar the height of the transport bar, which centres
-        // the traffic lights on it.
+        // the traffic lights on it. In full screen, TransportWindowBridge hides the empty
+        // toolbar so AppKit's full-screen toolbar overlay never obscures the transport bar.
         window.toolbar = NSToolbar(identifier: "sampler")
         window.toolbarStyle = .unified
-        let host = NSHostingView(rootView: SamplerRootView(session: session).ignoresSafeArea(.container, edges: .top))
+        let host = NSHostingView(rootView: SamplerRootView(session: session))
         host.sizingOptions = []
         window.contentView = host
         place(window, size: size)

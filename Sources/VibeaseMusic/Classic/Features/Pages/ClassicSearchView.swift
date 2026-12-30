@@ -126,13 +126,14 @@ struct ClassicSearchView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                HStack(spacing: 4) {
-                    ForEach(SearchViewModel.Tab.allCases) { tab in
-                        tabButton(tab)
-                    }
+                LiquidGlassSegmentedPicker(
+                    selection: Bindable(model).tab,
+                    options: SearchViewModel.Tab.allCases,
+                    density: .standard,
+                    useGlassTrack: true
+                ) { tab in
+                    String(localized: String.LocalizationValue(tab.rawValue))
                 }
-                .padding(5)
-                .classicCompatGlass(interactive: true, in: Capsule())
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("搜索分类")
                 .padding(.horizontal, ClassicTheme.Layout.contentInset)
@@ -157,32 +158,6 @@ struct ClassicSearchView: View {
         .task(id: model.tab) {
             await model.load(tab: model.tab)
         }
-    }
-
-    @ViewBuilder
-    private func tabButton(_ tab: SearchViewModel.Tab) -> some View {
-        let isSelected = model.tab == tab
-        let selectedColor: Color = colorScheme == .dark ? ClassicTheme.accent : ClassicTheme.accentDeep
-        Button {
-            model.tab = tab
-        } label: {
-            Text(LocalizedStringKey(tab.rawValue))
-                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? selectedColor : Color.primary)
-                .padding(.horizontal, 14)
-                .frame(minWidth: 60)
-                .frame(height: 32)
-                .background {
-                    if isSelected {
-                        Capsule()
-                            .fill(ClassicTheme.accent.opacity(0.13))
-                            .overlay(Capsule().strokeBorder(ClassicTheme.accent.opacity(0.2), lineWidth: 0.5))
-                    }
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private var currentEmpty: Bool {

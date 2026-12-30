@@ -650,12 +650,26 @@ private struct LiquidGlassAccountPill: View {
             withAnimation(.easeOut(duration: 0.15)) { isHovering = hovering }
         }
         .popover(isPresented: $showPopover, arrowEdge: .top) {
-            accountCard
+            ClassicAccountCardView(profile: profile, avatarImage: avatarImage) {
+                showPopover = false
+            }
         }
     }
 
     @ViewBuilder
     private func avatar(diameter: CGFloat) -> some View {
+        ClassicAccountAvatarView(avatarImage: avatarImage, diameter: diameter)
+    }
+}
+
+struct ClassicAccountAvatarView: View {
+    let avatarImage: NSImage?
+    let diameter: CGFloat
+
+    @Environment(\.colorScheme) private var colorScheme
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
         if let avatarImage {
             Image(nsImage: avatarImage)
                 .resizable()
@@ -683,16 +697,28 @@ private struct LiquidGlassAccountPill: View {
                 .frame(width: diameter, height: diameter)
         }
     }
+}
 
-    private var accountCard: some View {
+struct ClassicAccountCardView: View {
+    let profile: UserProfile
+    let avatarImage: NSImage?
+    let onDismiss: () -> Void
+
+    @Environment(AccountStore.self) private var account
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
         VStack(spacing: 12) {
-            avatar(diameter: 56)
-            VStack(spacing: 3) {
+            ClassicAccountAvatarView(avatarImage: avatarImage, diameter: 56)
+            VStack(spacing: 4) {
                 HStack(spacing: 6) {
                     Text(profile.nickname)
                         .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(isDark ? Color.white.opacity(0.95) : Color.black.opacity(0.90))
                     if profile.vipType > 0 {
-                        ClassicVIPBadge()
+                        GlassMicroBadge(text: "VIP")
                     }
                 }
                 if let signature = profile.signature, !signature.isEmpty {
@@ -703,24 +729,17 @@ private struct LiquidGlassAccountPill: View {
                         .multilineTextAlignment(.center)
                 }
             }
-            Divider().opacity(0.35)
-            Button {
-                showPopover = false
+            Rectangle()
+                .fill(isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.06))
+                .frame(height: 0.6)
+            LiquidGlassCapsuleButton("退出登录", role: .secondary, size: .compact, fullWidth: true) {
+                onDismiss()
                 Task { await account.logout() }
-            } label: {
-                Text("退出登录")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(ClassicTheme.accent)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(ClassicTheme.accent.opacity(0.10), in: Capsule())
-                    .overlay(Capsule().strokeBorder(ClassicTheme.accent.opacity(0.18), lineWidth: 0.6))
-                    .contentShape(Capsule())
             }
-            .buttonStyle(GlassPressStyle(pressScale: 0.96, pressedOpacity: 0.8))
         }
         .padding(16)
         .frame(width: 224)
+        .focusEffectDisabled()
     }
 }
 

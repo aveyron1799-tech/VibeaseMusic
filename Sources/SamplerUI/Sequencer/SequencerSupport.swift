@@ -8,6 +8,8 @@ enum SequencerPasteboard {
 }
 
 /// Manages an `NSView.displayLink` without retaining the owning view.
+/// Automatically pauses when the host window is occluded, miniaturized, or hidden,
+/// and caps refresh rate to avoid unnecessary ProMotion 120 Hz wakeups.
 @MainActor
 final class DisplayLinkDriver {
     private final class Target: NSObject {
@@ -18,11 +20,20 @@ final class DisplayLinkDriver {
     }
 
     private let target = Target()
+    private let frameRateRange: CAFrameRateRange
     private var link: CADisplayLink?
     private weak var hostView: NSView?
+    private var windowObservers: [NSObjectProtocol] = []
     private var wantsRunning = false
+    private var windowVisible = true
 
-    init(onTick: @escaping @MainActor () -> Void) {
+    init(preferredFPS: Float = 60, onTick: @escaping @MainActor () -> Void) {
+        let clamped = max(10, min(60, preferredFPS))
+        self.frameRateRange = CAFrameRateRange(
+            minimum: max(10, clamped * 0.5),
+            maximum: clamped,
+            preferred: clamped
+        )
         target.onTick = {
             MainActor.assumeIsolated { onTick() }
         }
@@ -30,29 +41,88 @@ final class DisplayLinkDriver {
 
     deinit {
         link?.invalidate()
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     func attach(to view: NSView) {
+        removeWindowObservers()
         hostView = view
+        if let window = view.window {
+            windowVisible = Self.isVisible(window)
+            installWindowObservers(for: window)
+        } else {
+            windowVisible = false
+        }
         rebuildLink()
     }
 
     func detach() {
+        removeWindowObservers()
         link?.invalidate()
         link = nil
         hostView = nil
+        windowVisible = false
     }
 
     func setRunning(_ running: Bool) {
         wantsRunning = running
-        if running, link == nil, hostView?.window != nil {
+        let effective = wantsRunning && windowVisible
+        if effective, link == nil, hostView?.window != nil {
             rebuildLink()
         }
-        link?.isPaused = !running
+        link?.isPaused = !effective
     }
 
     var isRunning: Bool {
-        wantsRunning && link != nil && link?.isPaused == false
+        wantsRunning && windowVisible && link != nil && link?.isPaused == false
+    }
+
+    private static func isVisible(_ window: NSWindow) -> Bool {
+        !NSApp.isHidden && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    }
+
+    private func updateVisibility() {
+        guard let window = hostView?.window else {
+            windowVisible = false
+            link?.isPaused = true
+            return
+        }
+        windowVisible = Self.isVisible(window)
+        let effective = wantsRunning && windowVisible
+        if effective, link == nil {
+            rebuildLink()
+        }
+        link?.isPaused = !effective
+    }
+
+    private func installWindowObservers(for window: NSWindow) {
+        let nc = NotificationCenter.default
+        windowObservers = [
+            nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateVisibility() }
+            },
+            nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateVisibility() }
+            },
+            nc.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateVisibility() }
+            },
+            nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateVisibility() }
+            },
+            nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateVisibility() }
+            },
+        ]
+    }
+
+    private func removeWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
     }
 
     private func rebuildLink() {
@@ -60,7 +130,8 @@ final class DisplayLinkDriver {
         link = nil
         guard let view = hostView, view.window != nil else { return }
         let newLink = view.displayLink(target: target, selector: #selector(Target.step(_:)))
-        newLink.isPaused = !wantsRunning
+        newLink.preferredFrameRateRange = frameRateRange
+        newLink.isPaused = !(wantsRunning && windowVisible)
         newLink.add(to: .main, forMode: .common)
         link = newLink
     }
@@ -225,34 +296,93 @@ extension NSMenu {
 /// Transparent background view that allows dragging the window from empty areas of the title bar
 /// and reports whether the host window is currently in full screen.
 struct TransportWindowBridge: NSViewRepresentable {
+    var allowsWindowDrag = true
+    var managesToolbar = false
+    var onVisibilityChange: ((Bool) -> Void)? = nil
     var onFullScreenChange: (Bool) -> Void
 
     final class BridgeView: NSView {
+        var allowsWindowDrag = true
+        var managesToolbar = false
+        var onVisibilityChange: ((Bool) -> Void)?
         var onFullScreenChange: ((Bool) -> Void)?
         private var observers: [NSObjectProtocol] = []
+        private var lastVisible: Bool?
 
-        override var mouseDownCanMoveWindow: Bool { true }
+        override var mouseDownCanMoveWindow: Bool { allowsWindowDrag }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            allowsWindowDrag ? super.hitTest(point) : nil
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             removeObservers()
             guard let window else { return }
-            onFullScreenChange?(window.styleMask.contains(.fullScreen))
+            let initial = window.styleMask.contains(.fullScreen)
+            if managesToolbar {
+                window.toolbar?.isVisible = !initial
+            }
+            onFullScreenChange?(initial)
             let center = NotificationCenter.default
+            publishVisibility(for: window)
             observers = [
-                center.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.onFullScreenChange?(true) }
+                center.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if let window { self?.publishVisibility(for: window) }
+                    }
                 },
-                center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.onFullScreenChange?(true) }
+                center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if let window { self?.publishVisibility(for: window) }
+                    }
                 },
-                center.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.onFullScreenChange?(false) }
+                center.addObserver(forName: NSWindow.didDeminiaturizeNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if let window { self?.publishVisibility(for: window) }
+                    }
                 },
-                center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.onFullScreenChange?(false) }
+                center.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if let window { self?.publishVisibility(for: window) }
+                    }
+                },
+                center.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if let window { self?.publishVisibility(for: window) }
+                    }
+                },
+                center.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if self?.managesToolbar == true { window?.toolbar?.isVisible = false }
+                        self?.onFullScreenChange?(true)
+                    }
+                },
+                center.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if self?.managesToolbar == true { window?.toolbar?.isVisible = false }
+                        self?.onFullScreenChange?(true)
+                    }
+                },
+                center.addObserver(forName: NSWindow.willExitFullScreenNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if self?.managesToolbar == true { window?.toolbar?.isVisible = true }
+                        self?.onFullScreenChange?(false)
+                    }
+                },
+                center.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                    MainActor.assumeIsolated {
+                        if self?.managesToolbar == true { window?.toolbar?.isVisible = true }
+                        self?.onFullScreenChange?(false)
+                    }
                 },
             ]
+        }
+
+        private func publishVisibility(for window: NSWindow) {
+            let visible = !NSApp.isHidden && window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+            guard lastVisible != visible else { return }
+            lastVisible = visible
+            onVisibilityChange?(visible)
         }
 
         private func removeObservers() {
@@ -267,11 +397,17 @@ struct TransportWindowBridge: NSViewRepresentable {
 
     func makeNSView(context: Context) -> BridgeView {
         let view = BridgeView()
+        view.allowsWindowDrag = allowsWindowDrag
+        view.managesToolbar = managesToolbar
+        view.onVisibilityChange = onVisibilityChange
         view.onFullScreenChange = onFullScreenChange
         return view
     }
 
     func updateNSView(_ nsView: BridgeView, context: Context) {
+        nsView.allowsWindowDrag = allowsWindowDrag
+        nsView.managesToolbar = managesToolbar
+        nsView.onVisibilityChange = onVisibilityChange
         nsView.onFullScreenChange = onFullScreenChange
     }
 }
@@ -285,6 +421,55 @@ struct WindowDragBlocker: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Blocker { Blocker() }
     func updateNSView(_ nsView: Blocker, context: Context) {}
+}
+
+/// Passively notifies `onFocus` whenever a left or right mouse down lands anywhere inside
+/// the host module's bounds—without intercepting clicks or conflicting with SwiftUI / AppKit controls.
+struct ModuleFocusCatcher: NSViewRepresentable {
+    let onFocus: () -> Void
+
+    final class CatcherView: NSView {
+        var onFocus: (() -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, let window = self.window, event.window === window,
+                      !self.isHiddenOrHasHiddenAncestor else { return event }
+                let point = self.convert(event.locationInWindow, from: nil)
+                if self.bounds.contains(point) {
+                    self.onFocus?()
+                }
+                return event
+            }
+        }
+
+        private func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+    }
+
+    func makeNSView(context: Context) -> CatcherView {
+        let view = CatcherView()
+        view.onFocus = onFocus
+        return view
+    }
+
+    func updateNSView(_ nsView: CatcherView, context: Context) {
+        nsView.onFocus = onFocus
+    }
 }
 
 /// Places leading flush left, trailing flush right, and center as close to the horizontal

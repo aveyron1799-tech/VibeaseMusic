@@ -1,21 +1,31 @@
 import SwiftUI
 
 extension View {
-    /// A raised module bolted to the chassis.
-    func skModule(radius: CGFloat = SK.moduleRadius) -> some View {
-        background {
-            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+    /// A raised module bolted to the chassis, with an optional subtle focus halo when active.
+    func skModule(radius: CGFloat = SK.moduleRadius, isFocused: Bool = false, focusColor: Color = SK.amber) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background {
             shape
                 .fill(LinearGradient(colors: [SK.panelTop, SK.panelBottom], startPoint: .top, endPoint: .bottom))
                 .overlay {
                     shape.strokeBorder(
-                        LinearGradient(colors: [SK.highlight, .clear], startPoint: .top, endPoint: .center),
+                        LinearGradient(
+                            colors: isFocused ? [focusColor.opacity(0.28), .clear] : [SK.highlight, .clear],
+                            startPoint: .top, endPoint: .center
+                        ),
                         lineWidth: 1
                     )
                 }
                 .overlay { shape.stroke(SK.seam, lineWidth: 1) }
                 .shadow(color: .black.opacity(0.35), radius: 5, y: 3)
+                .shadow(color: isFocused ? focusColor.opacity(0.24) : .clear, radius: isFocused ? 10 : 0, y: 0)
         }
+        .overlay {
+            shape
+                .strokeBorder(focusColor.opacity(isFocused ? 0.52 : 0), lineWidth: 1.25)
+                .allowsHitTesting(false)
+        }
+        .animation(.easeOut(duration: 0.16), value: isFocused)
     }
 
     /// A recess cut into a module.

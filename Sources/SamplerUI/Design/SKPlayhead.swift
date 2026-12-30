@@ -11,7 +11,8 @@ struct SKPlayhead: NSViewRepresentable {
     final class Line: NSView {
         var position: () -> Double? = { nil }
         private let line = CALayer()
-        private var link: CADisplayLink?
+        private var driver: DisplayLinkDriver?
+        private var lastX: CGFloat = .nan
 
         init(color: NSColor) {
             super.init(frame: .zero)
@@ -19,6 +20,9 @@ struct SKPlayhead: NSViewRepresentable {
             line.backgroundColor = color.cgColor
             line.isHidden = true
             layer?.addSublayer(line)
+            driver = DisplayLinkDriver(preferredFPS: 60) { [weak self] in
+                self?.step()
+            }
         }
 
         @available(*, unavailable)
@@ -28,25 +32,32 @@ struct SKPlayhead: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            link?.invalidate()
-            link = nil
-            guard window != nil else { return }
-            let link = displayLink(target: self, selector: #selector(step))
-            link.add(to: .main, forMode: .common)
-            self.link = link
+            if window != nil {
+                driver?.attach(to: self)
+                driver?.setRunning(true)
+            } else {
+                driver?.detach()
+            }
         }
 
-        @objc private func step() {
+        private func step() {
             let next = position()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
             if let next {
+                let x = (next * bounds.width).rounded()
+                guard line.isHidden || x != lastX || line.bounds.height != bounds.height else { return }
+                lastX = x
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 line.isHidden = false
-                line.frame = CGRect(x: (next * bounds.width).rounded(), y: 0, width: 1, height: bounds.height)
+                line.frame = CGRect(x: x, y: 0, width: 1, height: bounds.height)
+                CATransaction.commit()
             } else if !line.isHidden {
+                lastX = .nan
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 line.isHidden = true
+                CATransaction.commit()
             }
-            CATransaction.commit()
         }
     }
 

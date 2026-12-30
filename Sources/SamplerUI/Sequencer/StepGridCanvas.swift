@@ -22,6 +22,8 @@ struct StepGridModel: Equatable {
     var grid: StepGrid
     var bank: Int
     var selectedPad: Int
+    var startTick: Int
+    var zoomScale: CGFloat
     var isPlaying: Bool
     var isSongMode: Bool
     var showVelocityLane: Bool
@@ -40,14 +42,17 @@ struct StepGridModel: Equatable {
 struct StepGridCanvas: NSViewRepresentable {
     let session: SamplerSession
     let model: StepGridModel
+    var onZoomChange: ((CGFloat) -> Void)? = nil
 
     func makeNSView(context: Context) -> StepSequencerHostView {
         let view = StepSequencerHostView(session: session)
+        view.onZoomChange = onZoomChange
         view.apply(model)
         return view
     }
 
     func updateNSView(_ nsView: StepSequencerHostView, context: Context) {
+        nsView.onZoomChange = onZoomChange
         nsView.apply(model)
     }
 }
@@ -66,7 +71,7 @@ struct StepGridLayoutMetrics {
     let rightInset: CGFloat = 8
     let rowHeight: CGFloat = 24
 
-    init(totalSteps: Int, grid: StepGrid, visibleWidth: CGFloat) {
+    init(totalSteps: Int, grid: StepGrid, visibleWidth: CGFloat, zoomScale: CGFloat = 1.0) {
         self.totalSteps = max(totalSteps, 1)
         self.stepsPerBar = max(grid.stepsPerBar, 1)
         switch grid {
@@ -76,13 +81,15 @@ struct StepGridLayoutMetrics {
         case .thirtySecond: self.groupSize = 4
         }
 
-        // Fit 1 bar (up to 16 steps) comfortably in the visible width while keeping keys tactile.
+        // Fit 1 bar (up to 16 steps) comfortably at 1.0x, then apply user zoom scale (0.5x...2.5x).
         let referenceSteps = min(self.totalSteps, max(min(self.stepsPerBar, 16), 8))
         let groupsInRef = max((referenceSteps - 1) / groupSize, 0)
         let innerInRef = max(referenceSteps - 1 - groupsInRef, 0)
         let overhead = leftInset + rightInset + CGFloat(groupsInRef) * groupGap + CGFloat(innerInRef) * innerGap
         let fitted = floor((max(visibleWidth, 240) - overhead) / CGFloat(referenceSteps))
-        self.stepWidth = min(max(fitted, 18), 38)
+        let baseWidth = min(max(fitted, 18), 38)
+        let clampedZoom = min(max(zoomScale, 0.5), 2.5)
+        self.stepWidth = min(max(floor(baseWidth * clampedZoom), 9), 72)
     }
 
     func xForStep(_ step: Int) -> CGFloat {
@@ -163,6 +170,7 @@ struct StepGridLayoutMetrics {
 final class StepSequencerHostView: NSView {
     private let session: SamplerSession
     private var model: StepGridModel?
+    var onZoomChange: ((CGFloat) -> Void)?
 
     private let cornerHeader = StepCornerHeaderView()
     private let overviewView = StepBarOverviewView()
@@ -229,6 +237,12 @@ final class StepSequencerHostView: NSView {
             self.session.selectPad(pad)
             self.session.hitPad(pad)
         }
+        padColumnView.onOpenPianoRoll = { [weak self] pad in
+            guard let self else { return }
+            self.session.selectPad(pad)
+            self.session.playbackFocus = .sequencer
+            self.session.sequencerMode = .pianoRoll
+        }
         padColumnView.onReleasePad = { [weak self] pad in
             self?.session.releasePad(pad)
         }
@@ -246,8 +260,15 @@ final class StepSequencerHostView: NSView {
             self?.scrollHorizontally(toCenterFraction: frac)
         }
 
+        rulerView.onLocateTick = { [weak self] tick in
+            self?.session.setSequencerStart(tick: tick)
+        }
+
         gridDocView.onInspectStep = { [weak self] eventID, stepIndex, pad, cellRect in
             self?.presentStepInspector(eventID: eventID, stepIndex: stepIndex, pad: pad, in: cellRect)
+        }
+        gridDocView.onZoomDelta = { [weak self] factor, anchorContentX in
+            self?.applyZoom(factor: factor, anchorContentX: anchorContentX)
         }
 
         for sub in [cornerHeader, overviewView, rulerView, padScrollView, gridScrollView, velocityHeader, velocityScrollView] as [NSView] {
@@ -311,6 +332,7 @@ final class StepSequencerHostView: NSView {
             || prev?.pattern.bars != next.pattern.bars
             || prev?.grid != next.grid
             || prev?.showVelocityLane != next.showVelocityLane
+            || abs((prev?.zoomScale ?? 1.0) - next.zoomScale) > 0.001
 
         cornerHeader.bankName = SamplerConstants.bankNames[next.bank % SamplerConstants.bankNames.count]
         padColumnView.apply(next)
@@ -348,7 +370,8 @@ final class StepSequencerHostView: NSView {
 
         let padColWidth: CGFloat = width >= 500 ? 124 : 102
         let gridAreaWidth = max(width - padColWidth, 120)
-        let metrics = StepGridLayoutMetrics(totalSteps: model.totalSteps, grid: model.grid, visibleWidth: gridAreaWidth)
+        let metrics = StepGridLayoutMetrics(totalSteps: model.totalSteps, grid: model.grid,
+                                            visibleWidth: gridAreaWidth, zoomScale: model.zoomScale)
         let showOverview = model.pattern.bars > 1 || metrics.contentWidth > gridAreaWidth + 2
         let overviewH: CGFloat = showOverview ? 18 : 0
         let rulerH: CGFloat = 20
@@ -433,6 +456,27 @@ final class StepSequencerHostView: NSView {
         syncScrollPositions()
     }
 
+    private func applyZoom(factor: CGFloat, anchorContentX: CGFloat) {
+        guard let model else { return }
+        let oldWidth = max(gridDocView.bounds.width, 1)
+        let clipBounds = gridScrollView.contentView.bounds
+        let anchorInView = anchorContentX - clipBounds.origin.x
+        let anchorFrac = min(max(anchorContentX / oldWidth, 0), 1)
+        let nextZoom = min(max(model.zoomScale * factor, 0.5), 2.5)
+        guard abs(nextZoom - model.zoomScale) > 0.002 else { return }
+        onZoomChange?(nextZoom)
+        var updated = model
+        updated.zoomScale = nextZoom
+        self.model = updated
+        layout()
+        let newWidth = max(gridDocView.bounds.width, 1)
+        let maxScroll = max(newWidth - clipBounds.width, 0)
+        let targetX = min(max(anchorFrac * newWidth - anchorInView, 0), maxScroll)
+        gridScrollView.contentView.scroll(to: NSPoint(x: targetX, y: clipBounds.origin.y))
+        gridScrollView.reflectScrolledClipView(gridScrollView.contentView)
+        syncScrollPositions()
+    }
+
     private func tickDisplay() {
         guard let model else { return }
         let status = session.engine.status()
@@ -513,10 +557,28 @@ private final class StepBarOverviewView: NSView {
     private var viewportStart: CGFloat = 0
     private var viewportSpan: CGFloat = 1
     private var playheadFraction: CGFloat?
+    private let playheadLayer = CALayer()
+    private var lastPlayheadX: CGFloat = .nan
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        playheadLayer.backgroundColor = NSColor(hex: 0xEC4949).cgColor
+        playheadLayer.isHidden = true
+        layer?.addSublayer(playheadLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func layout() {
+        super.layout()
+        updatePlayheadLayer(force: true)
+    }
 
     func apply(_ model: StepGridModel) {
         self.model = model
@@ -535,17 +597,43 @@ private final class StepBarOverviewView: NSView {
     }
 
     func updatePlayhead(fraction: CGFloat) {
-        if playheadFraction == nil || abs((playheadFraction ?? 0) - fraction) > 0.002 {
-            playheadFraction = fraction
-            needsDisplay = true
-        }
+        guard !isHidden else { return }
+        playheadFraction = fraction
+        updatePlayheadLayer(force: false)
     }
 
     func clearPlayhead() {
-        if playheadFraction != nil {
-            playheadFraction = nil
-            needsDisplay = true
+        guard playheadFraction != nil || !playheadLayer.isHidden else { return }
+        playheadFraction = nil
+        lastPlayheadX = .nan
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        playheadLayer.isHidden = true
+        CATransaction.commit()
+    }
+
+    private func updatePlayheadLayer(force: Bool) {
+        guard let frac = playheadFraction, !isHidden, bounds.width > 1 else {
+            if !playheadLayer.isHidden {
+                lastPlayheadX = .nan
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                playheadLayer.isHidden = true
+                CATransaction.commit()
+            }
+            return
         }
+        let scale = window?.backingScaleFactor ?? 1
+        let px = (frac * bounds.width).pixelAligned(scale: scale)
+        guard force || playheadLayer.isHidden || px != lastPlayheadX || playheadLayer.bounds.height != bounds.height else {
+            return
+        }
+        lastPlayheadX = px
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        playheadLayer.isHidden = false
+        playheadLayer.frame = CGRect(x: px, y: 0, width: 2, height: bounds.height)
+        CATransaction.commit()
     }
 
     override func mouseDown(with event: NSEvent) { jump(with: event) }
@@ -602,11 +690,11 @@ private final class StepBarOverviewView: NSView {
             ctx.fill(CGRect(x: nx, y: ny, width: 2, height: 1.5))
         }
 
-        // Playhead indicator
-        if let frac = playheadFraction {
-            let px = (frac * bounds.width).pixelAligned(scale: scale)
-            ctx.setFillColor(NSColor(hex: 0xEC4949).cgColor)
-            ctx.fill(CGRect(x: px, y: 0, width: 2, height: bounds.height))
+        // Start locator indicator
+        if model.startTick > 0 {
+            let sx = (CGFloat(Double(model.startTick) / length) * bounds.width).pixelAligned(scale: scale)
+            ctx.setFillColor(NSColor(hex: 0xF2A65A).withAlphaComponent(0.92).cgColor)
+            ctx.fill(CGRect(x: sx, y: 0, width: 1.5, height: bounds.height))
         }
 
         ctx.setFillColor(NSColor.white.withAlphaComponent(0.08).cgColor)
@@ -617,11 +705,13 @@ private final class StepBarOverviewView: NSView {
 // MARK: - Beat Ruler
 
 private final class StepBeatRulerView: NSView {
+    var onLocateTick: ((Int) -> Void)?
     private var model: StepGridModel?
     private var metrics: StepGridLayoutMetrics?
     var scrollOffsetX: CGFloat = 0 { didSet { if abs(scrollOffsetX - oldValue) > 0.25 { needsDisplay = true; updatePlayheadLayer() } } }
     private var currentTick: Double?
     private let playheadCap = CALayer()
+    private var trackingArea: NSTrackingArea?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -637,6 +727,46 @@ private final class StepBeatRulerView: NSView {
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { NSCursor.pointingHand.set() }
+    override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            onLocateTick?(0)
+            return
+        }
+        locate(at: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        locate(at: event)
+    }
+
+    private func locate(at event: NSEvent) {
+        guard let model, let metrics else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let contentX = pt.x + scrollOffsetX
+        guard let step = metrics.stepAt(x: contentX) else { return }
+        let tick: Int
+        if event.modifierFlags.contains(.shift) {
+            let stepsPerBeat = max(SamplerConstants.ppq / model.grid.ticks, 1)
+            let beatStep = (step / stepsPerBeat) * stepsPerBeat
+            tick = beatStep * model.grid.ticks
+        } else {
+            tick = step * model.grid.ticks
+        }
+        onLocateTick?(tick)
+    }
 
     func apply(_ model: StepGridModel) {
         self.model = model
@@ -703,6 +833,23 @@ private final class StepBeatRulerView: NSView {
             NSAttributedString(string: text, attributes: attrs).draw(at: NSPoint(x: x + 4, y: 3))
         }
 
+        // Draggable start-position locator caret (amber when > 0, subtle ivory at 0)
+        let startX = (metrics.xForTick(Double(model.startTick), grid: model.grid) - scrollOffsetX).pixelAligned(scale: scale)
+        if startX >= -8 && startX <= bounds.width + 8 {
+            let tri = CGMutablePath()
+            tri.move(to: CGPoint(x: startX - 4.5, y: 1))
+            tri.addLine(to: CGPoint(x: startX + 4.5, y: 1))
+            tri.addLine(to: CGPoint(x: startX, y: 7))
+            tri.closeSubpath()
+            ctx.addPath(tri)
+            ctx.setFillColor((model.startTick > 0 ? NSColor(hex: 0xF2A65A) : NSColor(hex: 0xF3EBDC).withAlphaComponent(0.55)).cgColor)
+            ctx.fillPath()
+            if model.startTick > 0 {
+                ctx.setFillColor(NSColor(hex: 0xF2A65A).withAlphaComponent(0.85).cgColor)
+                ctx.fill(CGRect(x: startX, y: 7, width: 1.5, height: max(bounds.height - 8, 1)))
+            }
+        }
+
         ctx.setFillColor(NSColor.white.withAlphaComponent(0.08).cgColor)
         ctx.fill(CGRect(x: 0, y: (bounds.height - 1).pixelAligned(scale: scale), width: bounds.width, height: 1))
     }
@@ -712,6 +859,7 @@ private final class StepBeatRulerView: NSView {
 
 private final class StepPadColumnView: NSView {
     var onSelectAndHit: ((Int) -> Void)?
+    var onOpenPianoRoll: ((Int) -> Void)?
     var onReleasePad: ((Int) -> Void)?
     var onToggleMute: ((Int) -> Void)?
     var onToggleSolo: ((Int) -> Void)?
@@ -757,6 +905,10 @@ private final class StepPadColumnView: NSView {
         }
         if soloRect(for: row).contains(pt) {
             onToggleSolo?(info.pad)
+            return
+        }
+        if event.clickCount == 2 {
+            onOpenPianoRoll?(info.pad)
             return
         }
         heldPad = info.pad
@@ -877,6 +1029,7 @@ final class StepGridDocumentView: NSView {
     private var metrics: StepGridLayoutMetrics?
 
     var onInspectStep: ((UUID, Int, Int, CGRect) -> Void)?
+    var onZoomDelta: ((CGFloat, CGFloat) -> Void)?
 
     // Separate GPU layers for 60 fps playback without invalidating static draw(_:)
     private let playheadStepLayer = CALayer()
@@ -1005,6 +1158,8 @@ final class StepGridDocumentView: NSView {
 
     func stepFlashes() {
         let now = CACurrentMediaTime()
+        let needsWork = flashDeadlines.indices.contains { flashDeadlines[$0] > now || flashLayers[$0].opacity > 0 }
+        guard needsWork else { return }
         let reduce = SequencerFormat.reduceMotion
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -1120,6 +1275,25 @@ final class StepGridDocumentView: NSView {
         onInspectStep?(existing.id, step, pad, metrics.rectForCell(row: row, step: step))
     }
 
+    override func magnify(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let factor = CGFloat(max(1.0 + event.magnification, 0.4))
+        onZoomDelta?(factor, pt.x)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection([.command, .option])
+        if !mods.isEmpty, event.scrollingDeltaY != 0 {
+            if event.hasPreciseScrollingDeltas, !event.momentumPhase.isEmpty { return }
+            let pt = convert(event.locationInWindow, from: nil)
+            let sensitivity = event.hasPreciseScrollingDeltas ? 0.008 : 0.12
+            let factor = CGFloat(exp(Double(event.scrollingDeltaY) * sensitivity))
+            onZoomDelta?(factor, pt.x)
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
     private func applyStepImmediately(row: Int, step: Int, pad: Int, on: Bool) {
         session.setStep(pad: pad, step: step, on: on, velocity: 0.82)
         // Update local cached model synchronously so the key lights on this exact mouseDown frame.
@@ -1178,6 +1352,15 @@ final class StepGridDocumentView: NSView {
             if x >= dirtyRect.minX - 2 && x <= dirtyRect.maxX + 2 {
                 ctx.setFillColor(NSColor.white.withAlphaComponent(0.11).cgColor)
                 ctx.fill(CGRect(x: x, y: dirtyRect.minY, width: 1, height: dirtyRect.height))
+            }
+        }
+
+        // Start-position locator vertical line (amber)
+        if model.startTick > 0 {
+            let sx = metrics.xForTick(Double(model.startTick), grid: model.grid).pixelAligned(scale: scale)
+            if sx >= dirtyRect.minX - 2 && sx <= dirtyRect.maxX + 2 {
+                ctx.setFillColor(NSColor(hex: 0xF2A65A).withAlphaComponent(0.55).cgColor)
+                ctx.fill(CGRect(x: sx, y: dirtyRect.minY, width: 1.5, height: dirtyRect.height))
             }
         }
 

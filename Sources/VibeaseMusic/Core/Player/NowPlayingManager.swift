@@ -10,6 +10,7 @@ final class NowPlayingManager {
     private var artworkTask: Task<Void, Never>?
     private var info: [String: Any] = [:]
     private var lastElapsedPublish: TimeInterval?
+    private var lastPublishWallTime: CFAbsoluteTime?
     private var lastPublishedRate: Double?
 
 
@@ -50,8 +51,9 @@ final class NowPlayingManager {
     }
 
     func updateMetadata(for track: Track, duration: TimeInterval, isPlaying: Bool = true) {
-        lastElapsedPublish = nil
-        lastPublishedRate = nil
+        lastElapsedPublish = 0
+        lastPublishWallTime = CFAbsoluteTimeGetCurrent()
+        lastPublishedRate = isPlaying ? 1.0 : 0.0
         info = [
             MPMediaItemPropertyTitle: track.name,
             MPMediaItemPropertyArtist: track.artistNames,
@@ -75,13 +77,22 @@ final class NowPlayingManager {
     }
 
     func updateElapsed(_ elapsed: TimeInterval, rate: Double, force: Bool = true) {
-        // The system extrapolates progress from elapsed time and playback rate.
-        // Periodic callbacks need only a coarse sync; transport actions stay immediate.
-        if !force, lastPublishedRate == rate, let lastElapsedPublish,
-           elapsed >= lastElapsedPublish, elapsed - lastElapsedPublish < 1 {
-            return
+        // MPNowPlayingInfoCenter extrapolates elapsed time from (elapsed, rate), so periodic
+        // callbacks should only re-publish over XPC if rate changed, playback drifted > 1.5s,
+        // or 30 seconds have passed since the last sync.
+        let now = CFAbsoluteTimeGetCurrent()
+        if !force,
+           lastPublishedRate == rate,
+           let lastElapsedPublish,
+           let lastPublishWallTime {
+            let wallDelta = max(0, now - lastPublishWallTime)
+            let expected = lastElapsedPublish + wallDelta * rate
+            if abs(elapsed - expected) < 1.5 && wallDelta < 30 {
+                return
+            }
         }
         lastElapsedPublish = elapsed
+        lastPublishWallTime = now
         lastPublishedRate = rate
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate

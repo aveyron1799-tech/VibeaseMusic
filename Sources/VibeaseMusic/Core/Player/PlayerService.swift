@@ -98,10 +98,21 @@ final class PlayerService {
     /// Address of the audio being played, third-party sources included. `nil` until resolved.
     var currentAudioURL: URL? { (engine.currentItem?.asset as? AVURLAsset)?.url }
 
+    /// Exact current playback position read live from AVPlayer when an item is loaded.
+    /// Avoids requiring a background periodic observer just to keep internal logic accurate.
+    var currentPlaybackTime: TimeInterval {
+        guard engine.currentItem != nil else { return progress }
+        let seconds = engine.currentTime().seconds
+        return seconds.isFinite && seconds >= 0 ? seconds : progress
+    }
+
     // MARK: - Engine
 
     private let engine = AVPlayer()
     private var timeObserver: Any?
+    private var lyricBoundaryObserver: Any?
+    private var progressObserverTokens: Set<UUID> = []
+    private var lyricObserverTokens: Set<UUID> = []
     private var endObserver: NSObjectProtocol?
     private var statusObservation: NSKeyValueObservation?
     private var itemStatusObservation: NSKeyValueObservation?
@@ -129,31 +140,113 @@ final class PlayerService {
         repeatMode = UserDefaults.standard.string(forKey: "player.repeat")
             .flatMap(RepeatMode.init) ?? .off
 
-        timeObserver = engine.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.2, preferredTimescale: 600), queue: .main
-        ) { [weak self] time in
-            MainActor.assumeIsolated {
-                guard let self, !self.isScrubbing else { return }
-                let seconds = time.seconds
-                if seconds.isFinite, abs(seconds - self.progress) > 0.05 {
-                    self.progress = seconds
-                    let nextLyric = self.lyrics?.activeIndex(at: seconds + 0.2)
-                    if nextLyric != self.activeLyricIndex {
-                        self.activeLyricIndex = nextLyric
-                    }
-                    NowPlayingManager.shared.updateElapsed(seconds, rate: self.isPlaying ? 1 : 0, force: false)
-                }
-            }
-        }
-
-        statusObservation = engine.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+        statusObservation = engine.observe(\.timeControlStatus, options: [.old, .new]) { [weak self] player, change in
+            let status = player.timeControlStatus
+            let previous = change.oldValue
             Task { @MainActor in
-                self?.isBuffering = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                guard let self else { return }
+                self.isBuffering = status == .waitingToPlayAtSpecifiedRate
+                // Re-anchor system Now Playing clock cleanly after a stall/buffer resumes.
+                if previous == .waitingToPlayAtSpecifiedRate, status == .playing, self.isPlaying {
+                    let now = self.currentPlaybackTime
+                    self.progress = now
+                    NowPlayingManager.shared.updateElapsed(now, rate: 1, force: true)
+                }
             }
         }
 
         NowPlayingManager.shared.attach(to: self)
         restoreState()
+    }
+
+    /// Register a visible scrubber so AVPlayer emits 1 Hz progress ticks only while needed.
+    func beginProgressObservation() -> UUID {
+        let token = UUID()
+        progressObserverTokens.insert(token)
+        syncProgressFromEngine(updateLyric: false)
+        refreshTimeObservers()
+        return token
+    }
+
+    func endProgressObservation(_ token: UUID) {
+        guard progressObserverTokens.remove(token) != nil else { return }
+        refreshTimeObservers()
+    }
+
+    /// Register a visible lyrics surface so AVPlayer emits exact boundary callbacks only at lyric transitions.
+    func beginLyricObservation() -> UUID {
+        let token = UUID()
+        lyricObserverTokens.insert(token)
+        syncProgressFromEngine(updateLyric: true)
+        refreshTimeObservers()
+        return token
+    }
+
+    func endLyricObservation(_ token: UUID) {
+        guard lyricObserverTokens.remove(token) != nil else { return }
+        refreshTimeObservers()
+    }
+
+    private func syncProgressFromEngine(updateLyric: Bool) {
+        guard !isScrubbing, engine.currentItem != nil else { return }
+        let seconds = engine.currentTime().seconds
+        guard seconds.isFinite, seconds >= 0 else { return }
+        if abs(seconds - progress) > 0.05 {
+            progress = seconds
+        }
+        if updateLyric {
+            let nextLyric = lyrics?.activeIndex(at: seconds + 0.2)
+            if nextLyric != activeLyricIndex {
+                activeLyricIndex = nextLyric
+            }
+        }
+    }
+
+    private func refreshTimeObservers() {
+        let wantsProgress = isPlaying && !progressObserverTokens.isEmpty
+        if wantsProgress {
+            if timeObserver == nil {
+                timeObserver = engine.addPeriodicTimeObserver(
+                    forInterval: CMTime(seconds: 1.0, preferredTimescale: 600), queue: .main
+                ) { [weak self] time in
+                    MainActor.assumeIsolated {
+                        guard let self, !self.isScrubbing else { return }
+                        let seconds = time.seconds
+                        if seconds.isFinite, abs(seconds - self.progress) > 0.05 {
+                            self.progress = seconds
+                            if !self.lyricObserverTokens.isEmpty {
+                                let nextLyric = self.lyrics?.activeIndex(at: seconds + 0.2)
+                                if nextLyric != self.activeLyricIndex {
+                                    self.activeLyricIndex = nextLyric
+                                }
+                            }
+                            NowPlayingManager.shared.updateElapsed(seconds, rate: self.isPlaying ? 1 : 0, force: false)
+                        }
+                    }
+                }
+            }
+        } else if let observer = timeObserver {
+            engine.removeTimeObserver(observer)
+            timeObserver = nil
+        }
+
+        if let observer = lyricBoundaryObserver {
+            engine.removeTimeObserver(observer)
+            lyricBoundaryObserver = nil
+        }
+        if isPlaying, !lyricObserverTokens.isEmpty, let cueTimes = lyrics?.cueTimes(lead: 0.2), !cueTimes.isEmpty {
+            let nsTimes = cueTimes.map { NSValue(time: CMTime(seconds: $0, preferredTimescale: 600)) }
+            lyricBoundaryObserver = engine.addBoundaryTimeObserver(forTimes: nsTimes, queue: .main) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.isScrubbing else { return }
+                    let seconds = self.currentPlaybackTime
+                    let nextLyric = self.lyrics?.activeIndex(at: seconds + 0.2)
+                    if nextLyric != self.activeLyricIndex {
+                        self.activeLyricIndex = nextLyric
+                    }
+                }
+            }
+        }
     }
 
     /// Set while the user drags the seek bar so the time observer doesn't fight the thumb.
@@ -220,8 +313,11 @@ final class PlayerService {
         }
         guard let track = currentTrack else { return }
         if isPlaying {
+            let now = currentPlaybackTime
             engine.pause()
+            progress = now
             isPlaying = false
+            refreshTimeObservers()
         } else if engine.currentItem == nil {
             // Restored session: re-resolve the source.
             consecutiveFailures = 0
@@ -229,16 +325,22 @@ final class PlayerService {
             return
         } else {
             // AVPlayer does not restart an item that is parked at its end.
-            if duration > 0, progress >= duration - 0.5 { seek(to: 0) }
+            let now = currentPlaybackTime
+            if duration > 0, now >= duration - 0.5 { seek(to: 0) }
+            else { progress = now }
             engine.play()
             isPlaying = true
+            refreshTimeObservers()
         }
         NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
     }
 
     func pause() {
+        let now = currentPlaybackTime
         engine.pause()
+        progress = now
         isPlaying = false
+        refreshTimeObservers()
         NowPlayingManager.shared.updateElapsed(progress, rate: 0)
     }
 
@@ -249,7 +351,7 @@ final class PlayerService {
 
     func previous() {
         if isFMMode { return }
-        if progress > 4 || activeQueue.isEmpty {
+        if currentPlaybackTime > 4 || activeQueue.isEmpty {
             seek(to: 0)
             return
         }
@@ -495,7 +597,9 @@ final class PlayerService {
                 if userInitiated {
                     ToastCenter.shared.show(String(localized: "已经是最后一首了"))
                 } else {
+                    progress = currentPlaybackTime
                     isPlaying = false
+                    refreshTimeObservers()
                     NowPlayingManager.shared.updateElapsed(progress, rate: 0)
                 }
                 return
@@ -513,6 +617,7 @@ final class PlayerService {
             seek(to: 0)
             engine.play()
             isPlaying = true
+            refreshTimeObservers()
             return
         }
         advanceToNext(userInitiated: false)
@@ -544,6 +649,7 @@ final class PlayerService {
         isPlaying = autoplay
         resolveGeneration += 1
         let generation = resolveGeneration
+        refreshTimeObservers()
 
         NowPlayingManager.shared.updateMetadata(for: track, duration: track.duration, isPlaying: isPlaying)
         persistState()
@@ -589,6 +695,7 @@ final class PlayerService {
             consecutiveFailures += 1
             let shouldAdvance = isPlaying && consecutiveFailures <= maxConsecutiveAutoSkips
             isPlaying = false
+            refreshTimeObservers()
             NowPlayingManager.shared.updateElapsed(progress, rate: 0)
             if shouldAdvance { advanceToNext(userInitiated: false) }
             return
@@ -648,6 +755,7 @@ final class PlayerService {
         // isPlaying represents the latest user intent while the URL resolves.
         // A pause during loading must survive completion of this request.
         if isPlaying { engine.play() }
+        refreshTimeObservers()
 
         if let time = data?.time, time > 0 {
             duration = TimeInterval(time) / 1000
@@ -668,6 +776,7 @@ final class PlayerService {
         isBuffering = false
         engine.pause()
         isPlaying = false
+        refreshTimeObservers()
         NowPlayingManager.shared.updateElapsed(progress, rate: 0)
         removeCurrentItemObservers()
         engine.replaceCurrentItem(with: nil)
@@ -698,7 +807,8 @@ final class PlayerService {
         // Keep nil only for the loading state; an empty value is terminal.
         let parsed = response.map(LyricsParser.parse) ?? ParsedLyrics()
         lyrics = parsed
-        activeLyricIndex = parsed.activeIndex(at: progress + 0.2)
+        activeLyricIndex = parsed.activeIndex(at: currentPlaybackTime + 0.2)
+        refreshTimeObservers()
     }
 
     private func scheduleNextTrackPrefetch(generation: Int) {
@@ -734,9 +844,10 @@ final class PlayerService {
     // MARK: - Scrobble
 
     private func scrobbleIfNeeded(completed: Bool) {
-        guard let track = currentTrack, !scrobbled, progress > 1 else { return }
+        let elapsed = currentPlaybackTime
+        guard let track = currentTrack, !scrobbled, elapsed > 1 else { return }
         scrobbled = true
-        let seconds = completed ? Int(duration) : Int(progress)
+        let seconds = completed ? Int(duration) : Int(elapsed)
         let sourceID = source.sourceID
         Task.detached {
             await NeteaseAPI.scrobble(trackID: track.id, sourceID: sourceID, seconds: seconds)

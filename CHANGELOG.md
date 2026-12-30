@@ -12,10 +12,27 @@ counterparts. 段落格式：`## <版本号> - <日期>`，条目必须写成单
 
 - Immersive full screen (⇧⌘F, or the expand button on the now-playing page): fills every connected display with native-resolution artwork, extra-large synced lyrics and an artwork-derived ambient backdrop; controls appear on pointer movement, displays stay awake while music plays, Esc exits
 - VS-16 Sampler Mode (⇧⌘E, or the sampler button on the player bar): an independent DAW-grade sampler and drum-machine window that converts the currently playing song into a sliceable waveform, with 64 pads, step sequencer, song arranger, real-time C++ DSP engine, offline mix/stems/MIDI export, microphone sampling, AKAI MPK mini 3 hardware integration, drag-in audio import, and a 3D vinyl record-crate sample library preserving song metadata and album art
+- Sampler pad groups (groups 1–8): visual color-coded group badges on pads, quick group-paint mode on the 4×4 pad grid, synced sound & performance parameters across pads in the same group (hold Option to edit a single pad), split "分组到Pad" / "不分组到Pad" actions on the waveform deck, live two-way slice boundary sync from the waveform deck to linked pads (atomically undoable with ⌘Z), long-press drag to swap pads, auto-switching the waveform deck to a clicked pad's source with a project source-history switcher that preserves slices and editing state, and persistent draggable start/end handles for the selected pad directly on the waveform deck
+- Sampler melodic Piano Roll for One-Shot, Gate, and Loop pads: switch the step sequencer between "步进" and "钢琴卷帘" (or double-click any pad row / right-click any pad) to compose melodies and polyphonic chords across 4 octaves (C1–C5, C3 native pitch), with interactive left piano-key auditioning, click-drag note drawing/moving/resizing/velocity sculpting, optional scale highlighting (including live waveform deck key tracking), octave/semitone transposition, poly/mono toggle with automatic polyphony on chords (even inside choke groups, where cross-pad choking still works), and Ableton/Logic-style computer-keyboard piano playing & recording (`A–L` / `W–O`, `Z`/`X` octave shift)
+- Sampler waveform cropping, real-time deck pitch shifting (-24 to +24 st with live transposed key readout and automatic pad inheritance), unassigned slice preview, live pad-to-deck sync, zoomed pad strip, batch pad clearing, and step sequencer start locator & horizontal zoom: crop long samples to the active selection (⌘Z undoable), pitch-shift directly on the waveform deck while auditioning, audition deck slices via `P` slice-preview mode / `⌥ + Z–4` / `←`/`→` before sending to pads, auto-reveal and animate a live playhead on the waveform deck when playing slices from the same source, default-zoom the pad inspector strip onto the active slice with scroll/pinch zoom & pan, batch-clear a bank or all 4 banks in one undo step, and click/drag the sequencer beat ruler to set start playback position or zoom the step grid
 - 全屏沉浸播放（⇧⌘F，或播放页右上角展开按钮）：铺满所有已连接的显示器，超清封面、超大同步歌词与取自封面的弥散背景；移动鼠标才浮现控制条，播放时阻止熄屏，按 Esc 退出
 - VS-16 采样台模式（⇧⌘E，或播放条右侧采样按钮）：独立窗口的专业采样器与鼓机工作站，可将当前播放歌曲一键转为波形切片，集成 64 打击垫、步进音序器、多段编排、C++ 实时音频内核、混音/分轨/MIDI 导出、麦克风录音采样、AKAI MPK mini 3 真机适配、外部音频拖入与保留原曲信息的 3D 黑胶唱片箱采样库
+- 采样台打击垫分组与波形直编工作流：同组（1–8）发声互斥且参数自动联动同步（按住 `⌥` 可单垫微调）；支持长按打击垫拖动互换位置（拖时按住 `⌥` 复制）；点击不同音源打击垫立即切换波形台音源，并在顶栏新增「切换音源」按钮随时切回本工程历史采样源并完整保留切片、选区与缩放记录；选中打击垫后波形台常驻显示起止边界与底部起止拖动手柄，可直接精调切片范围并联动相邻切片与单次 `⌘Z` 原子撤销
+- 采样台旋律钢琴卷帘（支持 One-Shot / 按住 / 循环打击垫）：音序器顶栏支持在「步进 / 钢琴卷帘」间一键切换（也可双击步进音序器打击垫行或右键打击垫直达），提供 4 个八度（C1–C5，C3 为原音）原生 60 fps 旋律与和弦编排画布，支持左侧琴键点击/滑键试听与实时演奏高亮、单击拖长画音符、拖动移位与右缘调长度、`⌥+拖拽` 或展开力度轨调力度、双击删除与右键精细检查器、调式音阶高亮（支持自动跟随波形台调性）、一键整体移调、单音/复音切换与和弦自动开启复音（同组不同垫仍保持互斥不糊音），以及电脑键盘钢琴弹奏录入（`A–L` 白键、`W–O` 黑键、`Z`/`X` 切换八度）
+- 采样台增强：支持在波形台直接实时调节音高（`-24 ~ +24 st`，带变调后调性实时换算，铺到打击垫自动继承，历史音源各自记忆）；支持将波形选区裁剪为短采样（⌘Z 可撤销）；未分配切片可通过 `P` 试切模式、`⌥ + Z–4` 或 `←`/`→` 直接预览；播放来自同一采样源的打击垫切片时，波形台自动跳转对应区域并联动播放头；检查器迷你波形条默认聚焦当前切片并支持滚轮/捏合缩放与平移；打击垫支持按库或全库一键批量清除；步进音序器支持点击/拖动节拍尺调整起始播放位置及横向缩放
 
 ### Fixed / 修复
+
+- Sampler slice 1 start boundary could not be dragged to fine-tune or reverted automatically after clicking the waveform; plain waveform clicks now move the cursor without clearing the selection, and slice 1 start edits stay pinned
+- Reversed pad audio playhead moved forward instead of backward in both the pad mini-waveform strip and the main waveform deck due to double inversion of the DSP playhead fraction
+- Pressing Space after auditioning any slice replayed slice 1 instead of the last played slice; Space now replays the active slice (and tracks its updated boundaries) until cleared
+- Top toolbar disappeared or got hidden in native full-screen mode on both the main window and the sampler window; full-screen windows now keep their top bar permanently visible and interactive without auto-hiding
+- Hovering onto the play button on recommended playlist cards immediately hid the button because `ShelfHostingView` converted window points into the flipped `NSHostingView` before calling `hitTest(_:)`, inverting Y and misreporting lower card regions as occluded; occlusion hit-testing now uses the superview coordinate space and cards stay lifted while hovering their play button
+- 采样台第一个切片起点边界无法微调或点击波形后自动还原的问题：单击波形空白处现仅移动光标而不清除选区，且第一个切片起点调整后持久保留
+- 采样反转播放后，检查器迷你波形条与主波形台播放头仍正向移动的问题（消除了对 DSP 物理播放头进度的二次取反）
+- 试听任意切片后按空格只会从第一个切片重播的问题：现记住最近播放的切片（并实时跟随该切片边界微调），按空格直接复播当前切片
+- 主窗口与采样台进入原生全屏后顶部工具栏无法显示或自动隐藏的问题：全屏状态下顶部工具栏现保持常驻显示与完整交互
+- 鼠标移到推荐歌单卡片的播放键上时播放键会立即隐藏的问题：`ShelfHostingView` 遮挡检测此前把窗口坐标转换到了翻转坐标系的 `NSHostingView` 再调用 `hitTest(_:)` 导致 Y 轴镜像误判，现改为父视图坐标系并同步卡片悬浮缩放状态
 
 - The whole interface dropped to about half its frame rate whenever music was playing with two displays connected — the menu bar pill's waveform re-rendered every frame, and AppKit re-snapshotted the status item for the second menu bar each time; all repeating playback indicators now run in Core Animation
 - Synced lyrics stuttered on every line change because font size was animated inside a lazy stack, re-wrapping text each frame; lines are now laid out once and moved by render-server springs
@@ -36,9 +53,11 @@ counterparts. 段落格式：`## <版本号> - <日期>`，条目必须写成单
 
 ### Improved / 改进
 
-- The now-playing page is redesigned in the Clear Liquid Glass language shared with the player bar and menu bar player
+- The now-playing page and Personal FM page are redesigned in the Clear Liquid Glass language shared with the player bar and menu bar player, featuring artwork-driven diffused aurora backdrops and achromatic glass control docks
+- Sampler Spacebar playback is now context-aware with subtle amber module focus halos and click-anywhere focus switching on the waveform deck and step sequencer; active button, segmented control, group badge, and lamp states are now visibly illuminated with backlit keycap contrast
 - Smoother scrolling on Home, Explore and track lists: shelves are no longer rebuilt as they scroll in, and rows and cards passing under a resting pointer no longer start hover animations
-- 沉浸式播放页按播放条、菜单栏播放器同一套透明液态玻璃语言重新设计
+- 沉浸式播放页与私人漫游页统一采用与播放条、菜单栏播放器一致的透明液态玻璃设计语言，配备取自封面的弥散渐变背景与无彩色液态玻璃控制坞
+- 采样台空格播放升级为焦点自适应并配备柔和的琥珀色模块焦点光圈：点击波形台或音序器任意区域立即切换焦点并响应空格播放（`⇧空格` 显式控制音序器，`Esc` 逐级停止全部发声/退出模式/清除切片焦点与选区）；全面优化按钮、分段切换与状态灯的激活高亮对比度
 - 首页、精选与歌曲列表滚动更流畅：卡片架滚入时不再重建，滚动中从光标下掠过的行与卡片不再触发悬停动画
 
 ## 0.1.9 - 2026-08-17

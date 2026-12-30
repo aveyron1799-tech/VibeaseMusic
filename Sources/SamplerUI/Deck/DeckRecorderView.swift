@@ -371,8 +371,7 @@ private final class RecorderCanvasNSView: NSView {
     private var isDraggingThreshold = false
     private var isHoveringThreshold = false
     private var trackingArea: NSTrackingArea?
-    private var displayLink: CADisplayLink?
-    private var displayLinkProxy: WeakDisplayLinkProxy?
+    private var displayDriver: DisplayLinkDriver?
 
     private static let minDb: Double = -60
     private static let maxDb: Double = 0
@@ -385,14 +384,13 @@ private final class RecorderCanvasNSView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(String(localized: "实时录音波形与输入电平表"))
+        displayDriver = DisplayLinkDriver(preferredFPS: 30) { [weak self] in
+            self?.onDisplayTick()
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    deinit {
-        displayLink?.invalidate()
-    }
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -401,7 +399,7 @@ private final class RecorderCanvasNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            ensureDisplayLink()
+            displayDriver?.attach(to: self)
             updateDisplayLinkActivity()
             needsDisplay = true
         }
@@ -410,9 +408,7 @@ private final class RecorderCanvasNSView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            displayLink?.invalidate()
-            displayLink = nil
-            displayLinkProxy = nil
+            displayDriver?.detach()
         }
     }
 
@@ -438,25 +434,12 @@ private final class RecorderCanvasNSView: NSView {
         needsDisplay = true
     }
 
-    private func ensureDisplayLink() {
-        guard displayLink == nil, window != nil else { return }
-        let proxy = WeakDisplayLinkProxy { [weak self] in
-            MainActor.assumeIsolated { self?.onDisplayTick() }
-        }
-        displayLinkProxy = proxy
-        let link = self.displayLink(target: proxy, selector: #selector(WeakDisplayLinkProxy.step(_:)))
-        link.add(to: .main, forMode: .common)
-        link.isPaused = true
-        displayLink = link
-    }
-
     private func updateDisplayLinkActivity() {
-        ensureDisplayLink()
         let active = !hasError && (state == .monitoring || state == .armed || state == .recording)
-        if let link = displayLink, link.isPaused == active {
-            if active { lastTick = CACurrentMediaTime() }
-            link.isPaused = !active
+        if active, displayDriver?.isRunning != true {
+            lastTick = CACurrentMediaTime()
         }
+        displayDriver?.setRunning(active)
     }
 
     private func onDisplayTick() {

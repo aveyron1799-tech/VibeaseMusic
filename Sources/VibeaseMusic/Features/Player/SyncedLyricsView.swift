@@ -28,6 +28,8 @@ struct SyncedLyricsView: View {
 
     @Environment(PlayerService.self) private var player
     @Environment(SettingsManager.self) private var settings
+    @State private var isWindowVisible = true
+    @State private var lyricToken: UUID?
 
     var body: some View {
         LyricsStage(
@@ -38,6 +40,28 @@ struct SyncedLyricsView: View {
             style: style,
             onSelect: { player.seek(to: $0.time) }
         )
+        .onWindowVisibilityChange { visible in
+            isWindowVisible = visible
+        }
+        .onAppear { syncObservation() }
+        .onChange(of: isWindowVisible) { syncObservation() }
+        .onDisappear {
+            if let token = lyricToken {
+                player.endLyricObservation(token)
+                lyricToken = nil
+            }
+        }
+    }
+
+    private func syncObservation() {
+        if isWindowVisible {
+            if lyricToken == nil {
+                lyricToken = player.beginLyricObservation()
+            }
+        } else if let token = lyricToken {
+            player.endLyricObservation(token)
+            lyricToken = nil
+        }
     }
 }
 

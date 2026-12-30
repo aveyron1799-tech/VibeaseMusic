@@ -4,11 +4,13 @@ import SwiftUI
 public struct SamplerRootView: View {
     let session: SamplerSession
 
+    @State private var isFullScreen = false
+
     public init(session: SamplerSession) { self.session = session }
 
     public var body: some View {
         VStack(spacing: SK.gap) {
-            TransportBarView(session: session)
+            TransportBarView(session: session, isFullScreen: isFullScreen)
             Group {
                 switch session.page {
                 case .workbench: workbench
@@ -20,7 +22,19 @@ public struct SamplerRootView: View {
         }
         .animation(SK.page, value: session.page)
         .padding([.horizontal, .bottom], SK.gap)
-        .background { SKChassis() }
+        .ignoresSafeArea(.container, edges: isFullScreen ? [] : .top)
+        .background {
+            SKChassis()
+            TransportWindowBridge(
+                allowsWindowDrag: false,
+                managesToolbar: true,
+                onVisibilityChange: { visible in
+                    session.setWindowVisible(visible)
+                }
+            ) { fullScreen in
+                isFullScreen = fullScreen
+            }
+        }
         .overlay(alignment: .bottom) { NoticeView(session: session) }
         .environment(\.colorScheme, .dark)
         .tint(SK.amber)

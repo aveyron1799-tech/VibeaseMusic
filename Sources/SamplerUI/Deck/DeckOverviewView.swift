@@ -67,8 +67,8 @@ final class DeckOverviewNSView: NSView {
 
     private var dragMode: DragMode = .none
     private var trackingArea: NSTrackingArea?
-    private var displayLink: CADisplayLink?
-    private var displayLinkProxy: WeakDisplayLinkProxy?
+    private var displayDriver: DisplayLinkDriver?
+    private var lastPlayheadX: CGFloat = .nan
 
     init(session: SamplerSession, viewport: DeckViewportCoordinator) {
         self.session = session
@@ -82,6 +82,10 @@ final class DeckOverviewNSView: NSView {
         setAccessibilityRole(.group)
         setAccessibilityLabel(String(localized: "全曲概览导航条"))
 
+        displayDriver = DisplayLinkDriver(preferredFPS: 30) { [weak self] in
+            self?.updatePlayhead()
+        }
+
         viewportToken = viewport.subscribe { [weak self] range in
             self?.visible = range
             self?.layoutBracket()
@@ -91,10 +95,6 @@ final class DeckOverviewNSView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    deinit {
-        displayLink?.invalidate()
-    }
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -138,7 +138,7 @@ final class DeckOverviewNSView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
-            ensureDisplayLink()
+            displayDriver?.attach(to: self)
             updateDisplayLinkActivity()
             refreshOverview()
         }
@@ -147,9 +147,7 @@ final class DeckOverviewNSView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            displayLink?.invalidate()
-            displayLink = nil
-            displayLinkProxy = nil
+            displayDriver?.detach()
             if let token = viewportToken {
                 viewport.unsubscribe(token)
                 viewportToken = nil
@@ -162,24 +160,9 @@ final class DeckOverviewNSView: NSView {
         }
     }
 
-    private func ensureDisplayLink() {
-        guard displayLink == nil, window != nil else { return }
-        let proxy = WeakDisplayLinkProxy { [weak self] in
-            MainActor.assumeIsolated { self?.updatePlayhead() }
-        }
-        displayLinkProxy = proxy
-        let link = self.displayLink(target: proxy, selector: #selector(WeakDisplayLinkProxy.step(_:)))
-        link.add(to: .main, forMode: .common)
-        link.isPaused = true
-        displayLink = link
-    }
-
     private func updateDisplayLinkActivity() {
-        ensureDisplayLink()
         let active = isDeckPlaying || session.engine.status().deckFrame >= 0
-        if let link = displayLink, link.isPaused == active {
-            link.isPaused = !active
-        }
+        displayDriver?.setRunning(active)
     }
 
     override func updateTrackingAreas() {
@@ -325,19 +308,26 @@ final class DeckOverviewNSView: NSView {
 
     private func updatePlayhead() {
         let deckFrame = session.engine.status().deckFrame
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-
         guard deckFrame >= 0, session.deck.frameCount > 0 else {
-            playheadLayer.isHidden = true
-            if !isDeckPlaying { displayLink?.isPaused = true }
+            if !playheadLayer.isHidden {
+                lastPlayheadX = .nan
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                playheadLayer.isHidden = true
+                CATransaction.commit()
+            }
+            if !isDeckPlaying { displayDriver?.setRunning(false) }
             return
         }
         let scale = backingScale
         let x = DeckFormatting.snapPixel(CGFloat(deckFrame / Double(session.deck.frameCount)) * bounds.width, scale: scale)
+        guard playheadLayer.isHidden || x != lastPlayheadX || playheadLayer.bounds.height != bounds.height else { return }
+        lastPlayheadX = x
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         playheadLayer.isHidden = false
         playheadLayer.frame = CGRect(x: x, y: 0, width: max(1 / scale, 1), height: bounds.height)
+        CATransaction.commit()
     }
 
     // MARK: - Mouse & Scroll Interactions
@@ -372,6 +362,7 @@ final class DeckOverviewNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard session.deck.isReady else { return }
+        session.playbackFocus = .deck
         if event.clickCount == 2 {
             viewport.zoomToWholeSong(in: session.deck)
             dragMode = .none

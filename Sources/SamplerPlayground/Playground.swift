@@ -37,6 +37,24 @@ final class PlaygroundDelegate: NSObject, NSApplicationDelegate {
         self.session = session
         if let pad = value("--pad").flatMap({ Int($0) }) { session.selectPad(pad) }
         if let page = value("--page").flatMap(SamplerPage.init) { session.page = page }
+        if arguments.contains("--piano-roll") {
+            session.sequencerMode = .pianoRoll
+            session.playbackFocus = .sequencer
+            let pad = session.selectedPad
+            session.setPadMono(false, for: pad)
+            session.clearPattern(pad: pad)
+            // Populate a clean melodic chord + lead phrase for visual inspection.
+            session.addPianoNote(pad: pad, tick: 0, semitones: 0, duration: 960, velocity: 0.90)
+            session.addPianoNote(pad: pad, tick: 0, semitones: 4, duration: 960, velocity: 0.78)
+            session.addPianoNote(pad: pad, tick: 0, semitones: 7, duration: 960, velocity: 0.82)
+            session.addPianoNote(pad: pad, tick: 960, semitones: 9, duration: 480, velocity: 0.85)
+            session.addPianoNote(pad: pad, tick: 1440, semitones: 7, duration: 480, velocity: 0.76)
+            session.addPianoNote(pad: pad, tick: 1920, semitones: -3, duration: 960, velocity: 0.88)
+            session.addPianoNote(pad: pad, tick: 1920, semitones: 0, duration: 960, velocity: 0.76)
+            session.addPianoNote(pad: pad, tick: 1920, semitones: 4, duration: 960, velocity: 0.80)
+            session.addPianoNote(pad: pad, tick: 2880, semitones: 2, duration: 480, velocity: 0.82)
+            session.addPianoNote(pad: pad, tick: 3360, semitones: 5, duration: 480, velocity: 0.88)
+        }
         let size = value("--size")?.split(separator: "x").compactMap { Double($0) } ?? []
         let frame = CGSize(width: size.first ?? SK.defaultWindow.width, height: size.last ?? SK.defaultWindow.height)
         let window = SamplerWindow.make(session: session, size: frame)

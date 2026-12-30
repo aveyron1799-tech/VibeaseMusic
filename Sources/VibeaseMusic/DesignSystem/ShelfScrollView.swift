@@ -188,8 +188,12 @@ final class ShelfHostingView: NSHostingView<AnyView> {
             return true
         }
         guard let root = window?.contentView else { return false }
-        let pointInRoot = root.convert(windowPoint, from: nil)
-        guard let hit = root.hitTest(pointInRoot) else { return false }
+        // `NSView.hitTest(_:)` expects a point in the receiver's superview
+        // (`NSThemeFrame`), not its own bounds. `root` is a flipped SwiftUI
+        // hosting view, so converting into `root` inverted the Y axis and
+        // falsely marked lower card regions (such as the play button) occluded.
+        let pointInRootSuperview = root.superview?.convert(windowPoint, from: nil) ?? windowPoint
+        guard let hit = root.hitTest(pointInRootSuperview) else { return false }
         return hit !== self && !hit.isDescendant(of: self)
     }
 

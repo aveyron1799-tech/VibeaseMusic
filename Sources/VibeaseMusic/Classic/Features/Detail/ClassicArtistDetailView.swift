@@ -14,9 +14,11 @@ struct ClassicArtistDetailView: View {
     @State private var showArtistInfo = false
     @State private var isLoading = true
     @State private var errorMessage: String?
+    @State private var heroPalette: ArtworkDiffusedPalette = .fallback
 
     @Environment(PlayerService.self) private var player
     @Environment(AccountStore.self) private var account
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ScrollView {
@@ -73,6 +75,24 @@ struct ClassicArtistDetailView: View {
         .preference(key: ClassicSuppressTopFadeKey.self, value: true)
         .navigationTitle(artist?.name ?? String(localized: "歌手"))
         .task(id: artistID) { await load() }
+        .task(id: artist?.picUrl) { await loadHeroPalette() }
+    }
+
+    private func loadHeroPalette() async {
+        guard let url = artist?.picUrl?.resizedImageURL(160) else {
+            heroPalette = .fallback
+            return
+        }
+        let key = url.absoluteString
+        if let cached = ArtworkDiffusedPalette.cached(for: key) {
+            withAnimation(.easeInOut(duration: 0.45)) { heroPalette = cached }
+            return
+        }
+        if let image = await ImageCache.shared.image(for: url) {
+            let extracted = await ArtworkDiffusedPalette.extractAsync(from: image, cacheKey: key)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.55)) { heroPalette = extracted }
+        }
     }
 
     private var latestRelease: AlbumSummary? {
@@ -204,19 +224,38 @@ struct ClassicArtistDetailView: View {
     }
 
     private func topSongRow(_ track: Track) -> some View {
-        HStack(spacing: 6) {
+        let isCurrent = player.currentTrack?.id == track.id
+        let isDark = colorScheme == .dark
+        let coverShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+
+        return HStack(spacing: 6) {
             Button {
                 player.play(tracks: hotSongs, source: .artist(artistID), startAt: track)
             } label: {
                 HStack(spacing: 10) {
                     CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(96), animated: false)
                         .frame(width: 42, height: 42)
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .clipShape(coverShape)
+                        .overlay(
+                            coverShape.strokeBorder(
+                                .white.opacity(isDark ? 0.16 : 0.65),
+                                lineWidth: 0.5
+                            )
+                        )
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(track.name)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(player.currentTrack?.id == track.id ? ClassicTheme.accent : .primary)
-                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            if isCurrent {
+                                ClassicPlayingIndicator(animating: player.isPlaying)
+                            }
+                            Text(track.name)
+                                .font(.system(size: 12.5, weight: isCurrent ? .semibold : .medium))
+                                .foregroundStyle(
+                                    isCurrent
+                                        ? (isDark ? Color.white.opacity(0.98) : Color.black.opacity(0.94))
+                                        : .primary
+                                )
+                                .lineLimit(1)
+                        }
                         Text(track.album.name)
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
@@ -233,6 +272,7 @@ struct ClassicArtistDetailView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
                     .frame(width: 24, height: 32)
                     .contentShape(Rectangle())
             }
@@ -240,48 +280,81 @@ struct ClassicArtistDetailView: View {
             .menuIndicator(.hidden)
             .accessibilityLabel("更多选项")
         }
+        .padding(.horizontal, 6)
         .padding(.vertical, 5)
-        .overlay(alignment: .bottom) { Rectangle().fill(.primary.opacity(0.08)).frame(height: 0.5) }
+        .background(LiquidGlassRowBackdrop(cornerRadius: 9, isActive: isCurrent))
+        .overlay(alignment: .bottom) { Rectangle().fill(.primary.opacity(0.06)).frame(height: 0.5) }
     }
 
     private func hero(_ artist: ArtistSummary) -> some View {
-        ZStack {
-            CachedAsyncImage(url: artist.picUrl?.resizedImageURL(64), animated: false)
+        let isDark = colorScheme == .dark
+
+        return ZStack {
+            // 1. Subtle blurred portrait + artwork-driven diffused Liquid Glass aurora
+            CachedAsyncImage(url: artist.picUrl?.resizedImageURL(128), animated: false)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .blur(radius: 24)
+                .blur(radius: 36)
+                .scaleEffect(1.12)
+                .opacity(0.50)
                 .drawingGroup()
-                .overlay(.black.opacity(0.56))
+
+            DiffusedGlassGradientBackdrop(
+                palette: heroPalette,
+                cornerRadius: 0,
+                meshOpacity: isDark ? 0.64 : 0.44,
+                highlightOpacity: isDark ? 0.28 : 0.22,
+                accentOpacity: isDark ? 0.34 : 0.26
+            )
+
             LinearGradient(
                 stops: [
-                    .init(color: .clear, location: 0.0),
-                    .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.65), location: 0.72),
+                    .init(color: Color.black.opacity(0.32), location: 0.0),
+                    .init(color: Color.black.opacity(0.22), location: 0.42),
+                    .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.76), location: 0.80),
                     .init(color: Color(nsColor: .windowBackgroundColor), location: 1.0),
                 ],
-                startPoint: .center,
+                startPoint: .top,
                 endPoint: .bottom
             )
 
-            VStack(spacing: 10) {
+            VStack(spacing: 11) {
                 CachedAsyncImage(url: artist.picUrl?.resizedImageURL(512))
                     .frame(width: 164, height: 164)
                     .clipShape(Circle())
-                    .shadow(color: .black.opacity(0.3), radius: 16, y: 8)
+                    .overlay(
+                        Circle().strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.55), .white.opacity(0.10), .white.opacity(0.28)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.0
+                        )
+                    )
+                    .shadow(color: .black.opacity(0.36), radius: 18, y: 8)
                 Text(artist.name)
                     .font(.system(size: 34, weight: .bold))
+                    .shadow(color: .black.opacity(0.32), radius: 6, y: 2)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
                 if !artist.alias.isEmpty {
                     Text(artist.alias.joined(separator: " / "))
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(.white.opacity(0.74))
+                        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
                         .lineLimit(1)
                 }
                 HStack(spacing: 16) {
-                    Button { showArtistInfo.toggle() } label: {
-                        Image(systemName: "info")
-                            .frame(width: 36, height: 36)
-                            .background(.white.opacity(0.15), in: Circle())
+                    LiquidGlassCircleButton(
+                        systemName: "info",
+                        iconSize: 15,
+                        weight: .semibold,
+                        diameter: 38,
+                        tone: .crystal
+                    ) {
+                        showArtistInfo.toggle()
                     }
+                    .help("简介")
                     .popover(isPresented: $showArtistInfo) {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 8) {
@@ -297,32 +370,40 @@ struct ClassicArtistDetailView: View {
                         }
                         .classicHoverScrollIndicators()
                         .frame(maxHeight: 420)
+                        .focusEffectDisabled()
                     }
 
-                    Button { player.play(tracks: hotSongs, source: .artist(artistID)) } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 20))
-                            .offset(x: 2)
-                            .frame(width: 58, height: 58)
-                            .foregroundStyle(.black)
-                            .background(.white, in: Circle())
+                    LiquidGlassCircleButton(
+                        systemName: "play.fill",
+                        iconSize: 21,
+                        weight: .bold,
+                        diameter: 58,
+                        iconOffset: CGSize(width: 2, height: 0),
+                        tone: .crystal,
+                        prominent: true,
+                        disabled: hotSongs.isEmpty
+                    ) {
+                        player.play(tracks: hotSongs, source: .artist(artistID))
                     }
-                    .disabled(hotSongs.isEmpty)
                     .accessibilityLabel("播放热门")
+                    .help("播放热门")
 
                     if account.isLoggedIn {
-                        Button { toggleFollow() } label: {
-                            Image(systemName: isFollowed ? "checkmark" : "plus")
-                                .frame(width: 36, height: 36)
-                                .background(.white.opacity(0.15), in: Circle())
+                        LiquidGlassCircleButton(
+                            systemName: isFollowed ? "checkmark" : "plus",
+                            iconSize: 15,
+                            weight: .semibold,
+                            diameter: 38,
+                            tone: .crystal
+                        ) {
+                            toggleFollow()
                         }
                         .accessibilityLabel(isFollowed ? "已关注" : "关注")
+                        .help(isFollowed ? "已关注" : "关注")
                     } else {
-                        Color.clear.frame(width: 36, height: 36)
+                        Color.clear.frame(width: 38, height: 38)
                     }
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 16, weight: .semibold))
                 .padding(.top, 5)
             }
             .foregroundStyle(.white)

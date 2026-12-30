@@ -222,7 +222,7 @@ final class CrateBinNSView: NSView, NSDraggingSource {
         super.viewDidMoveToWindow()
         removeWindowObservers()
         if let window {
-            isWindowHiddenOrMiniaturized = window.isMiniaturized || NSApp.isHidden
+            isWindowHiddenOrMiniaturized = window.isMiniaturized || NSApp.isHidden || !window.occlusionState.contains(.visible)
             installWindowObservers(for: window)
             setupDisplayLink()
             layoutSceneLayers(animatedCrossfade: false)
@@ -251,6 +251,19 @@ final class CrateBinNSView: NSView, NSDraggingSource {
                 MainActor.assumeIsolated {
                     self?.endActiveInteraction(snapIfNeeded: false)
                     self?.teardownDisplayLink()
+                }
+            },
+            nc.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window else { return }
+                    let hidden = NSApp.isHidden || window.isMiniaturized || !window.occlusionState.contains(.visible)
+                    self.isWindowHiddenOrMiniaturized = hidden
+                    if hidden {
+                        self.endActiveInteraction(snapIfNeeded: false)
+                        self.pauseDisplayLink()
+                    } else {
+                        self.resumeDisplayLinkIfSettling()
+                    }
                 }
             },
             nc.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { [weak self] _ in
@@ -314,6 +327,7 @@ final class CrateBinNSView: NSView, NSDraggingSource {
             self?.onDisplayLink(link)
         }
         let link = self.displayLink(target: target, selector: #selector(CrateDisplayLinkTarget.step(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         link.isPaused = true
         displayLink = link

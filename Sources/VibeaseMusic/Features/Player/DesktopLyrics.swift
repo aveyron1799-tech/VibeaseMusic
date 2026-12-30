@@ -24,6 +24,10 @@ final class DesktopLyricsController {
 
     var isVisible: Bool { window?.isVisible ?? false }
 
+    func owns(_ candidate: NSWindow) -> Bool {
+        window === candidate
+    }
+
     func show() {
         if window == nil {
             let window = KeylessWindow(
@@ -34,8 +38,9 @@ final class DesktopLyricsController {
             window.isOpaque = false
             window.hasShadow = false
             window.level = .floating
-            window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
+            window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
             window.sharingType = .none // keep lyrics out of screenshots/recordings
+            window.isExcludedFromWindowsMenu = true
             window.isReleasedWhenClosed = false
 
             let host = NSHostingView(rootView: DesktopLyricsSurface())
@@ -247,6 +252,10 @@ private struct DesktopLyricsBox: View {
 
     @Environment(PlayerService.self) private var player
     @Environment(SettingsManager.self) private var settings
+    @State private var isWindowVisible = true
+    @State private var lyricToken: UUID?
+
+    private var effectivelyActive: Bool { settings.showDesktopLyrics && isWindowVisible }
 
     private var currentLine: LyricLine? {
         guard settings.showDesktopLyrics,
@@ -272,32 +281,83 @@ private struct DesktopLyricsBox: View {
         .animation(.easeInOut(duration: 0.25), value: currentLine == nil)
         .frame(maxWidth: maxWidth)
         .fixedSize(horizontal: false, vertical: true)
+        .onWindowVisibilityChange { visible in
+            isWindowVisible = visible
+        }
+        .onAppear { syncObservation() }
+        .onChange(of: effectivelyActive) { syncObservation() }
+        .onDisappear {
+            if let token = lyricToken {
+                player.endLyricObservation(token)
+                lyricToken = nil
+            }
+        }
+    }
+
+    private func syncObservation() {
+        if effectivelyActive {
+            if lyricToken == nil {
+                lyricToken = player.beginLyricObservation()
+            }
+        } else if let token = lyricToken {
+            player.endLyricObservation(token)
+            lyricToken = nil
+        }
     }
 
     private func lyricBox(_ line: LyricLine) -> some View {
-        VStack(spacing: 5) {
+        let radius: CGFloat = 18
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+
+        return VStack(spacing: 5) {
             Text(line.text)
                 .font(.system(size: 26, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.5), radius: 3, y: 1)
+                .foregroundStyle(.white.opacity(0.98))
+                .shadow(color: .black.opacity(0.45), radius: 4, y: 1.5)
             if settings.showLyricsTranslation, let translation = line.translation {
                 Text(translation)
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+                    .foregroundStyle(.white.opacity(0.80))
+                    .shadow(color: .black.opacity(0.40), radius: 3, y: 1)
             }
         }
         .multilineTextAlignment(.center)
         .lineLimit(2)
-        .padding(.horizontal, 26)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(.black.opacity(0.42))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(.white.opacity(0.1), lineWidth: 0.5)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 12)
+        .background {
+            ZStack {
+                BehindWindowLiquidGlass(
+                    style: .clear,
+                    cornerRadius: radius,
+                    isDark: true,
+                    forceAquaAppearance: true,
+                    customTint: NSColor(white: 0.05, alpha: 0.34)
                 )
-        )
+                LinearGradient(
+                    stops: [
+                        .init(color: .white.opacity(0.14), location: 0.0),
+                        .init(color: .white.opacity(0.03), location: 0.30),
+                        .init(color: .clear, location: 0.58),
+                        .init(color: .white.opacity(0.06), location: 1.0),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .clipShape(shape)
+                .allowsHitTesting(false)
+            }
+        }
+        .clipShape(shape)
+        .overlay(DualSpecularRim(cornerRadius: radius, tone: .crystal))
+        .background {
+            GlassPanelShadow(
+                cornerRadius: radius,
+                isVisible: true,
+                isDark: true,
+                radius: 18,
+                yOffset: 6
+            )
+        }
     }
 }
